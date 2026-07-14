@@ -1,0 +1,86 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /
+    # 强制 UTF-8 编码，确保所有 HTTP 响应的 Content-Type 包含 charset=UTF-8
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  application:
+    name: resume-personal-backend
+
+  # H2 数据库配置 (MySQL 兼容模式，文件持久化)
+  datasource:
+    url: jdbc:h2:file:./data/resumepro;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  # JPA 配置
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.H2Dialect
+
+  # H2 控制台 (开发环境)
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  # JSON 序列化
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+
+  # 文件上传
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+# 应用自定义配置
+app:
+  # JWT 配置
+  jwt:
+    # 仅保留兼容后端时使用；个人版前端不依赖该配置。
+    secret: ${RESUMEPRO_JWT_SECRET}
+    access-token-expiration: 7200000      # 2小时 (毫秒)
+    refresh-token-expiration: 604800000   # 7天 (毫秒)
+    issuer: resumepro
+
+  # 密码 Pepper (生产环境通过环境变量 SECURITY_PASSWORD_PEPPER 注入)
+  security:
+    password-pepper: ${RESUMEPRO_PASSWORD_PEPPER}
+    # 32 字节 Base64 密钥；禁止写入仓库。
+    aes-key: ${RESUMEPRO_AES_KEY}
+
+  # CORS 配置
+  cors:
+    allowed-origins: http://localhost:5173,http://localhost:5174,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:5174
+
+# Springdoc OpenAPI 配置
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+  info:
+    title: 简历优化工作台 - 个人版 API
+    version: 2.0.0
+    description: 个人版完整后端 API 接口文档
+
+logging:
+  level:
+    com.resumepro: DEBUG
+    org.springframework.security: INFO

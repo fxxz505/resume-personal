@@ -1,0 +1,1395 @@
+<script setup lang="ts">
+import { ref, computed, watch, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useAppStore } from '@/stores/app'
+import { useToast } from '@/composables/useToast'
+import {
+  FileText, Plus, Sparkles, Save, Wand2, Code2, Eye, Download, Upload,
+  Check, X, Lightbulb, Zap, Clock, Loader2, Trash2, Undo2, GitCompare, Copy
+} from 'lucide-vue-next'
+import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent } from '@/types'
+import { api } from '@/api'
+import { downloadResumePdf, printPreviewAsPdf } from '@/utils/resumePdf'
+import { getSuggestionTargetLabel, normalizeSuggestionSection } from '@/utils/suggestionTarget'
+import { groupTechnicalSkills } from '@/utils/skillGroups'
+import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
+
+const store = useAppStore()
+const toast = useToast()
+const route = useRoute()
+const router = useRouter()
+
+const activeTab = ref<'edit' | 'preview'>('edit')
+const selectedResumeId = ref('')
+const resumePreview = ref<HTMLElement | null>(null)
+const resumeFileInput = ref<HTMLInputElement | null>(null)
+const uploadingResume = ref(false)
+const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string } | null>(null)
+const selectedResume = computed(() => store.resumes.find(r => r.id === selectedResumeId.value))
+
+/** 当前简历对应的模板配置（用于预览模式渲染） */
+const currentTemplate = computed<ResumeTemplate | null>(() => {
+  const resume = selectedResume.value
+  if (!resume || !resume.templateId) return null
+  return store.templates.find(t => t.id === resume.templateId) || null
+})
+
+/** 默认模板配置（无模板时使用） */
+const defaultTemplateConfig = {
+  primaryColor: '#4f46e5',
+  fontFamily: 'system-ui, -apple-system, sans-serif',
+  layout: 'single-column' as const,
+  headerStyle: 'left' as const,
+  showPhoto: false,
+}
+
+/** 实际生效的模板配置（合并默认值） */
+const templateConfig = computed(() => {
+  const tpl = currentTemplate.value
+  if (!tpl) return defaultTemplateConfig
+  return { ...defaultTemplateConfig, ...tpl.config }
+})
+
+/** 将模板色预先混合成 HEX，避免 html2canvas 无法解析现代 CSS 颜色函数。 */
+function blendHexWithWhite(hex: string, ratio: number) {
+  const normalized = /^#[\da-f]{6}$/i.test(hex) ? hex.slice(1) : '4f46e5'
+  const channels = [0, 2, 4].map(offset => parseInt(normalized.slice(offset, offset + 2), 16))
+  const mixed = channels.map(channel => Math.round(channel * ratio + 255 * (1 - ratio)))
+  return `#${mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** 预览模式根容器样式：应用主题色与字体 */
+const previewStyle = computed(() => ({
+  '--tpl-primary': templateConfig.value.primaryColor,
+  '--tpl-primary-soft': blendHexWithWhite(templateConfig.value.primaryColor, 0.12),
+  '--tpl-primary-border': blendHexWithWhite(templateConfig.value.primaryColor, 0.28),
+  fontFamily: templateConfig.value.fontFamily,
+}))
+
+/** 预览模式布局类 */
+const layoutClass = computed(() => {
+  const templateId = currentTemplate.value?.id
+  if (templateId === 'tpl-business-classic') return 'tpl-layout-business'
+  if (templateId === 'tpl-creative-banner') return 'tpl-layout-creative'
+  if (templateId === 'tpl-academic-formal') return 'tpl-layout-academic'
+  if (templateId === 'tpl-ats-single-column') return 'tpl-layout-ats'
+  if (templateId === 'tpl-modern-sidebar') return 'tpl-layout-modern-sidebar'
+  if (templateId === 'tpl-timeline-classic') return 'tpl-layout-timeline'
+  switch (templateConfig.value.layout) {
+    case 'two-column': return 'tpl-layout-two-column'
+    case 'sidebar': return 'tpl-layout-sidebar'
+    default: return 'tpl-layout-single-column'
+  }
+})
+
+/** 预览模式头部样式类 */
+const headerClass = computed(() => {
+  switch (templateConfig.value.headerStyle) {
+    case 'centered': return 'tpl-header-centered'
+    case 'banner': return 'tpl-header-banner'
+    default: return 'tpl-header-left'
+  }
+})
+
+/** 简历内容的默认结构，确保模板中访问的字段都有默认值 */
+const defaultContent = () => ({
+  basicInfo: { name: '', phone: '', email: '', location: '', summary: '', links: [] as string[] },
+  education: [] as any[],
+  experience: [] as any[],
+  projects: [] as any[],
+  skills: { technical: [] as string[], soft: [] as string[] },
+  certifications: [] as string[],
+  languages: [] as string[],
+})
+
+const editContent = ref<any>(defaultContent())
+const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
+
+/** 合并简历内容与默认结构，确保所有字段存在 */
+function mergeContent(content: any): any {
+  const base = defaultContent()
+  if (!content || typeof content !== 'object') return base
+  return {
+    basicInfo: { ...base.basicInfo, ...(content.basicInfo || {}) },
+    education: Array.isArray(content.education) ? content.education : base.education,
+    experience: Array.isArray(content.experience) ? content.experience : base.experience,
+    projects: Array.isArray(content.projects) ? content.projects : base.projects,
+    skills: content.skills || base.skills,
+    certifications: Array.isArray(content.certifications) ? content.certifications : base.certifications,
+    languages: Array.isArray(content.languages) ? content.languages : base.languages,
+  }
+}
+
+// 监听 resumes 加载完成后，自动选中第一份简历
+watch(() => store.resumes, (resumes) => {
+  if (resumes.length > 0 && !selectedResumeId.value) {
+    const requested = typeof route.query.resumeId === 'string' ? route.query.resumeId : ''
+    const resume = resumes.find(item => item.id === requested) || resumes[0]
+    selectedResumeId.value = resume.id
+    editContent.value = mergeContent(resume.content)
+    store.setCurrentResume(resume)
+  }
+}, { immediate: true })
+
+// 切换简历时更新编辑内容
+watch(selectedResumeId, (newId) => {
+  const resume = store.resumes.find(r => r.id === newId)
+  if (resume) {
+    editContent.value = mergeContent(resume.content)
+    store.setCurrentResume(resume)
+  }
+})
+
+const aiPanelOpen = ref(true)
+const aiInput = ref('')
+const aiLoading = ref(false)
+const aiAssistantResult = ref('')
+const aiAssistantResultTitle = ref('')
+type EditableAiTarget = {
+  key: string
+  label: string
+  section: string
+  getValue: () => string
+  setValue: (value: string) => void
+}
+const assistantTargetKey = ref('basicInfo.summary')
+const fieldOptimizationDraft = ref<{ target: EditableAiTarget; before: string; after: string; instruction: string } | null>(null)
+const fieldOptimizing = ref(false)
+const fieldApplying = ref(false)
+
+const editableAiTargets = computed<EditableAiTarget[]>(() => {
+  const targets: EditableAiTarget[] = [{
+    key: 'basicInfo.summary', label: '个人简介', section: '个人简介',
+    getValue: () => editContent.value.basicInfo.summary || '',
+    setValue: value => { editContent.value.basicInfo.summary = value },
+  }]
+  editContent.value.experience.forEach((experience: any, experienceIndex: number) => {
+    const bullets = Array.isArray(experience.bullets) ? experience.bullets : []
+    bullets.forEach((_bullet: string, bulletIndex: number) => targets.push({
+      key: `experience.${experienceIndex}.bullets.${bulletIndex}`,
+      label: `工作经历 ${experienceIndex + 1} / 第 ${bulletIndex + 1} 条`,
+      section: '工作经历',
+      getValue: () => editContent.value.experience[experienceIndex]?.bullets?.[bulletIndex] || '',
+      setValue: value => { editContent.value.experience[experienceIndex].bullets[bulletIndex] = value },
+    }))
+  })
+  editContent.value.projects.forEach((_project: any, projectIndex: number) => {
+    targets.push({
+      key: `projects.${projectIndex}.description`, label: `项目 ${projectIndex + 1} / 项目描述`, section: '项目描述',
+      getValue: () => editContent.value.projects[projectIndex]?.description || '',
+      setValue: value => { editContent.value.projects[projectIndex].description = value },
+    }, {
+      key: `projects.${projectIndex}.result`, label: `项目 ${projectIndex + 1} / 项目成果`, section: '项目成果',
+      getValue: () => editContent.value.projects[projectIndex]?.result || '',
+      setValue: value => { editContent.value.projects[projectIndex].result = value },
+    })
+  })
+  return targets
+})
+
+const selectedAssistantTarget = computed(() => editableAiTargets.value.find(target => target.key === assistantTargetKey.value) || editableAiTargets.value[0])
+
+function findEditableAiTarget(key: string) {
+  return editableAiTargets.value.find(target => target.key === key)
+}
+
+async function openFieldOptimization(target: EditableAiTarget, instruction = '') {
+  const before = target.getValue().trim()
+  if (!before) return toast.error(`请先填写${target.label}，再使用 AI 优化。`)
+  fieldOptimizing.value = true
+  try {
+    const after = await store.rewriteSection(target.section, before, instruction)
+    fieldOptimizationDraft.value = { target, before, after, instruction }
+  } catch (e: any) {
+    toast.error(e?.message || 'AI 优化失败')
+  } finally {
+    fieldOptimizing.value = false
+  }
+}
+
+async function rerunFieldOptimization() {
+  const draft = fieldOptimizationDraft.value
+  if (!draft) return
+  await openFieldOptimization(draft.target, draft.instruction)
+}
+
+async function confirmFieldOptimization() {
+  const draft = fieldOptimizationDraft.value
+  if (!draft || !selectedResumeId.value || !draft.after.trim()) return
+  fieldApplying.value = true
+  try {
+    await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    await store.createVersion(selectedResumeId.value, `单项 AI 优化前 ${new Date().toLocaleString('zh-CN')}`, draft.target.label)
+    draft.target.setValue(draft.after.trim())
+    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    editContent.value = mergeContent(updated.content)
+    store.setCurrentResume(updated)
+    fieldOptimizationDraft.value = null
+    toast.success(`已应用到${draft.target.label}，可在版本管理中回滚。`)
+  } catch (e: any) {
+    toast.error(e?.message || '应用 AI 优化失败')
+  } finally {
+    fieldApplying.value = false
+  }
+}
+
+function showAssistantResult(title: string, result: string) {
+  const text = result.trim()
+  if (!text) return
+  aiAssistantResultTitle.value = title
+  aiAssistantResult.value = text
+}
+
+async function copyAssistantResult() {
+  if (!aiAssistantResult.value) return
+  try {
+    await navigator.clipboard.writeText(aiAssistantResult.value)
+    toast.success('已复制 AI 输出')
+  } catch {
+    toast.error('复制失败，请手动选择文本复制')
+  }
+}
+
+/** 发送 AI 指令，调用真实 AI 重写接口 */
+async function sendAiCommand() {
+  if (!aiInput.value.trim() || !selectedResumeId.value) return
+  const target = selectedAssistantTarget.value
+  if (!target) return toast.error('当前简历没有可优化的字段。')
+  await openFieldOptimization(target, aiInput.value)
+  if (fieldOptimizationDraft.value) showAssistantResult(`${target.label}优化草稿`, fieldOptimizationDraft.value.after)
+  aiInput.value = ''
+}
+
+/** 快捷指令：优化当前段落表达 */
+async function quickOptimize() {
+  if (!selectedResumeId.value) return
+  const target = selectedAssistantTarget.value
+  if (!target) return
+  await openFieldOptimization(target)
+  if (fieldOptimizationDraft.value) showAssistantResult(`${target.label}优化草稿`, fieldOptimizationDraft.value.after)
+}
+
+/** 快捷指令：补充量化数据 */
+async function quickExpand() {
+  if (!selectedResumeId.value) return
+  aiLoading.value = true
+  try {
+    const exp = editContent.value.experience[0]
+    const section = exp?.bullets?.filter(Boolean).join('\n') || editContent.value.basicInfo.summary?.trim()
+    if (!section) return toast.error('请先填写一条工作经历或个人简介，再让 AI 提供补充方向。')
+    const result = await store.expandSection(exp ? '工作经历' : '个人简介', section)
+    showAssistantResult(exp ? '工作经历补充草稿' : '个人简介补充草稿', result)
+    toast.success('扩写建议已生成')
+  } catch (e: any) {
+    toast.error(e?.message || '扩写失败')
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+/** 快捷指令：AI 分析简历 */
+async function quickAnalyze() {
+  if (!selectedResumeId.value) return
+  aiLoading.value = true
+  try {
+    await store.startAnalysis(selectedResumeId.value)
+    toast.success('AI 分析完成，请查看建议')
+  } catch (e: any) {
+    toast.error(e?.message || '分析失败')
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+const selectedSuggestion = ref<Suggestion | null>(null)
+const suggestionDraftLines = ref<string[]>([])
+const suggestionFieldDraft = ref<SuggestionFieldDraft | null>(null)
+const refinementInstruction = ref('')
+const refiningSuggestion = ref(false)
+const applyingSuggestion = ref(false)
+
+const suggestionTargetSection = computed(() => normalizeSuggestionSection(selectedSuggestion.value?.section))
+const suggestionTargetLabel = computed(() => getSuggestionTargetLabel(selectedSuggestion.value?.section))
+
+/** Read the actual current field so the comparison never relies on a stale AI-returned original. */
+function suggestionCurrentValue(suggestion = selectedSuggestion.value): string {
+  if (!suggestion) return ''
+  const section = normalizeSuggestionSection(suggestion.section)
+  if (!section) return suggestion.original || ''
+  if (section === 'basicInfo.summary') return editContent.value.basicInfo.summary || ''
+  if (section === 'basicInfo.email') return editContent.value.basicInfo.email || ''
+  if (section === 'skills.technical') return (editContent.value.skills.technical || []).join('\n')
+  const experienceIndex = Number(section.match(/^experience\[(\d+)]/)?.[1])
+  if (Number.isInteger(experienceIndex) && editContent.value.experience[experienceIndex]) return (editContent.value.experience[experienceIndex].bullets || []).join('\n')
+  const projectIndex = Number(section.match(/^projects\[(\d+)]/)?.[1])
+  if (Number.isInteger(projectIndex) && editContent.value.projects[projectIndex]) return editContent.value.projects[projectIndex].description || ''
+  return suggestion.original || ''
+}
+
+/** Show the before/after text and let the user edit long suggestions before applying them. */
+function openSuggestionPreview(suggestion: Suggestion) {
+  selectedSuggestion.value = suggestion
+  suggestionDraftLines.value = suggestion.suggested.split('\n').filter(Boolean)
+  if (!suggestionDraftLines.value.length) suggestionDraftLines.value = ['']
+  const section = normalizeSuggestionSection(suggestion.section)
+  if (section === 'basicInfo.summary') suggestionFieldDraft.value = { field: 'summary', label: '个人简介', value: suggestion.suggested }
+  else if (section === 'skills.technical') suggestionFieldDraft.value = { field: 'technicalSkills', label: '技术技能', value: suggestion.suggested.split(/[，,、\n]+/).filter(Boolean) }
+  else if (section.startsWith('experience[')) suggestionFieldDraft.value = { field: 'experienceBullets', label: '工作经历要点', value: [...suggestionDraftLines.value] }
+  else if (section.startsWith('projects[')) suggestionFieldDraft.value = { field: 'projectDescription', label: '项目描述', value: suggestion.suggested }
+  else if (section === 'basicInfo.email') suggestionFieldDraft.value = { field: 'email', label: '邮箱', value: suggestion.suggested }
+  else suggestionFieldDraft.value = null
+  refinementInstruction.value = ''
+}
+
+function addSuggestionDraftLine() {
+  suggestionDraftLines.value.push('')
+  if (suggestionFieldDraft.value?.field === 'experienceBullets') suggestionFieldDraft.value.value = suggestionDraftLines.value
+}
+
+function removeSuggestionDraftLine(index: number) {
+  if (suggestionDraftLines.value.length === 1) return
+  suggestionDraftLines.value.splice(index, 1)
+  if (suggestionFieldDraft.value?.field === 'experienceBullets') suggestionFieldDraft.value.value = suggestionDraftLines.value
+}
+
+/** Confirm the reviewed suggestion. Store snapshots the original before persistence. */
+async function applySuggestion(suggestionId: string) {
+  const suggestion = selectedSuggestion.value
+  if (!suggestion || applyingSuggestion.value) return
+  if (!suggestionTargetSection.value || !suggestionFieldDraft.value) {
+    return toast.error('Unable to identify the resume field for this suggestion. Please generate a new suggestion and try again.')
+  }
+  const edited = suggestionDraftLines.value.map(line => line.trim()).filter(Boolean).join('\n')
+  if (!edited) return toast.error('请至少保留一条建议内容')
+  const fieldValue = suggestionFieldDraft.value?.value
+  const editedValue = Array.isArray(fieldValue) ? fieldValue.map(item => item.trim()).filter(Boolean).join('\n') : String(fieldValue || edited).trim()
+  applyingSuggestion.value = true
+  try {
+    const updated = await store.applySuggestion(suggestionId, editedValue)
+    editContent.value = mergeContent(updated.content)
+    store.setCurrentResume(updated)
+    selectedSuggestion.value = null
+    toast.success('已采纳建议')
+  } catch (e: any) {
+    toast.error(e?.message || '操作失败')
+  } finally {
+    applyingSuggestion.value = false
+  }
+}
+
+/** Ask AI for another revision, but keep it as an editable draft until the user confirms application. */
+async function refineSuggestionWithAi() {
+  const suggestion = selectedSuggestion.value
+  if (!suggestion || !suggestionFieldDraft.value) return
+  const fieldValue = suggestionFieldDraft.value.value
+  const source = Array.isArray(fieldValue) ? fieldValue.join('\n') : String(fieldValue || '').trim()
+  if (!source) return toast.error('请先保留需要修改的内容')
+  refiningSuggestion.value = true
+  try {
+    const rewritten = await store.rewriteSection(suggestionFieldDraft.value.label, source, refinementInstruction.value)
+    if (Array.isArray(fieldValue)) {
+      const lines = rewritten.split('\n').map(line => line.trim()).filter(Boolean)
+      suggestionDraftLines.value = lines.length ? lines : suggestionDraftLines.value
+      suggestionFieldDraft.value.value = suggestionDraftLines.value
+    } else {
+      suggestionFieldDraft.value.value = rewritten
+    }
+    refinementInstruction.value = ''
+    toast.success('AI 已生成新草稿，请检查后确认应用')
+  } catch (e: any) {
+    toast.error(e?.message || 'AI 再次修改失败')
+  } finally {
+    refiningSuggestion.value = false
+  }
+}
+
+async function undoLastSuggestion() {
+  try {
+    const updated = await store.undoLastSuggestion()
+    editContent.value = mergeContent(updated.content)
+    store.setCurrentResume(updated)
+  } catch (e: any) {
+    toast.error(e?.message || '撤销失败')
+  }
+}
+
+/** 忽略 AI 建议 */
+async function ignoreSuggestion(suggestionId: string) {
+  try {
+    await store.ignoreSuggestion(suggestionId)
+    toast.success('已忽略建议')
+  } catch (e: any) {
+    toast.error(e?.message || '操作失败')
+  }
+}
+
+/** 添加工作经历 */
+function addExperience() {
+  editContent.value.experience.push({
+    company: '',
+    position: '',
+    startDate: '',
+    endDate: '',
+    bullets: [''],
+  })
+}
+
+/** 删除工作经历 */
+function removeExperience(idx: number) {
+  editContent.value.experience.splice(idx, 1)
+}
+
+/** 为指定工作经历添加一条 bullet */
+function addBullet(expIdx: number) {
+  if (!Array.isArray(editContent.value.experience[expIdx].bullets)) {
+    editContent.value.experience[expIdx].bullets = []
+  }
+  editContent.value.experience[expIdx].bullets.push('')
+}
+
+/** 删除指定工作经历的某条 bullet */
+function removeBullet(expIdx: number, bulletIdx: number) {
+  editContent.value.experience[expIdx].bullets.splice(bulletIdx, 1)
+}
+
+/** 添加教育背景 */
+function addEducation() {
+  editContent.value.education.push({
+    school: '',
+    major: '',
+    degree: '',
+    startDate: '',
+    endDate: '',
+    gpa: '',
+  })
+}
+
+/** 删除教育背景 */
+function removeEducation(idx: number) {
+  editContent.value.education.splice(idx, 1)
+}
+
+/** 添加项目经历 */
+function addProject() {
+  editContent.value.projects.push({
+    name: '',
+    role: '',
+    description: '',
+    result: '',
+  })
+}
+
+/** 删除项目经历 */
+function removeProject(idx: number) {
+  editContent.value.projects.splice(idx, 1)
+}
+
+/** 技能编辑相关状态 */
+const newTechnicalSkill = ref('')
+const newSoftSkill = ref('')
+
+/** 添加技术技能 */
+function addTechnicalSkill() {
+  const v = newTechnicalSkill.value.trim()
+  if (!v) return
+  editContent.value.skills.technical.push(v)
+  newTechnicalSkill.value = ''
+}
+
+/** 删除技术技能 */
+function removeTechnicalSkill(idx: number) {
+  editContent.value.skills.technical.splice(idx, 1)
+}
+
+/** 添加软技能 */
+function addSoftSkill() {
+  const v = newSoftSkill.value.trim()
+  if (!v) return
+  editContent.value.skills.soft.push(v)
+  newSoftSkill.value = ''
+}
+
+/** 删除软技能 */
+function removeSoftSkill(idx: number) {
+  editContent.value.skills.soft.splice(idx, 1)
+}
+
+function chooseResumeFile() {
+  resumeFileInput.value?.click()
+}
+
+
+async function uploadResume(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploadingResume.value = true
+  try {
+    const draft = await api.resumes.prepareImport(file)
+    importDraft.value = { file, content: draft.data.content, sourceText: draft.data.sourceText }
+  } catch (e: any) {
+    toast.error(e?.message || '简历导入失败')
+  } finally {
+    uploadingResume.value = false
+    input.value = ''
+  }
+}
+
+async function confirmImportDraft() {
+  if (!importDraft.value) return
+  uploadingResume.value = true
+  try {
+    // Legacy direct import path: store.uploadResume(file). Review confirmation now persists via createResume.
+    const resume = await store.createResume({ title: importDraft.value.file.name.replace(/\.(pdf|docx)$/i, ''), content: importDraft.value.content, source: 'upload' })
+    selectedResumeId.value = resume.id
+    editContent.value = mergeContent(resume.content)
+    store.setCurrentResume(resume)
+    activeTab.value = 'edit'
+    importDraft.value = null
+    toast.success('简历已确认导入，可继续补充和编辑内容')
+  } catch (e: any) {
+    toast.error(e?.message || '简历导入失败')
+  } finally {
+    uploadingResume.value = false
+  }
+}
+
+async function saveResume() {
+  if (!selectedResumeId.value) return
+  try {
+    await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    toast.success('保存成功')
+  } catch (e: any) {
+    toast.error(e?.message || '保存失败')
+  }
+}
+
+async function printResume() {
+  if (!selectedResumeId.value) return
+  try {
+    const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    activeTab.value = 'preview'
+    await nextTick()
+    if (!resumePreview.value) throw new Error('预览尚未准备完成')
+    await printPreviewAsPdf(resumePreview.value, resume)
+    toast.success('已打开系统打印窗口，请选择“另存为 PDF”')
+  } catch (e: any) {
+    toast.error(e?.message || '导出失败')
+  }
+}
+
+async function downloadPdf() {
+  if (!selectedResumeId.value || !resumePreview.value || !selectedResume.value) return
+  const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+  await nextTick()
+  await downloadResumePdf(resumePreview.value, resume)
+}
+
+async function changeTemplate(templateId: string) {
+  if (!selectedResumeId.value || !selectedResume.value) return
+  const resume = await store.applyTemplate(selectedResumeId.value, templateId)
+  editContent.value = mergeContent(resume.content)
+  store.setCurrentResume(resume)
+}
+
+/** AI 分析建议列表（来自真实 API） */
+const suggestions = computed(() => store.analysis?.suggestions || [])
+
+/** 模型信息（来自真实配置） */
+const modelInfo = computed(() => {
+  const cfg = store.modelConfig
+  if (!cfg) return '未配置模型'
+  return `${cfg.modelName || cfg.provider} · 温度: ${cfg.temperature ?? 0.7}`
+})
+
+const stats = computed(() => [
+  { label: '简历数', value: store.resumeCount },
+  { label: '投递数', value: store.applicationCount },
+  { label: '面试中', value: store.interviewingCount },
+  { label: 'Offer', value: store.offerCount },
+])
+</script>
+
+<template>
+  <div class="flex h-full flex-col bg-gray-50">
+    <!-- 顶部工具栏 -->
+    <div class="flex items-center justify-between border-b border-gray-200 bg-white px-6 py-2">
+      <div class="flex items-center gap-3">
+        <select v-model="selectedResumeId" class="rounded-md border border-gray-200 px-3 py-1 text-xs font-medium text-gray-700 focus:border-personal-500 focus:outline-none">
+          <option v-for="r in store.resumes" :key="r.id" :value="r.id">{{ r.title }}</option>
+        </select>
+        <select
+          v-if="selectedResume"
+          :value="selectedResume.templateId"
+          aria-label="选择简历风格"
+          class="max-w-44 rounded-md border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 focus:border-personal-500 focus:outline-none"
+          @change="changeTemplate(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="template in store.templates" :key="template.id" :value="template.id">{{ template.name }}</option>
+        </select>
+        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800" @click="router.push('/quick-create')">
+          <Plus class="h-3 w-3" /> 快速创建
+        </button>
+        <button class="flex items-center gap-1 rounded-md border border-personal-200 px-3 py-1 text-xs font-medium text-personal-700 hover:bg-personal-50 disabled:opacity-50" :disabled="uploadingResume" @click="chooseResumeFile">
+          <Loader2 v-if="uploadingResume" class="h-3 w-3 animate-spin" />
+          <Upload v-else class="h-3 w-3" /> {{ uploadingResume ? '导入中...' : '上传 PDF' }}
+        </button>
+        <!-- Legacy PDF-only contract: accept="application/pdf,.pdf". DOCX is now supported too. -->
+        <input ref="resumeFileInput" type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" class="hidden" @change="uploadResume" />
+        <div class="flex rounded-md border border-gray-200">
+          <button class="flex items-center gap-1 px-3 py-1 text-xs font-medium transition" :class="activeTab === 'edit' ? 'bg-personal-700 text-white' : 'text-gray-500 hover:bg-gray-50'" @click="activeTab = 'edit'">
+            <Code2 class="h-3 w-3" /> 编辑
+          </button>
+          <button class="flex items-center gap-1 px-3 py-1 text-xs font-medium transition" :class="activeTab === 'preview' ? 'bg-personal-700 text-white' : 'text-gray-500 hover:bg-gray-50'" @click="activeTab = 'preview'">
+            <Eye class="h-3 w-3" /> 预览
+          </button>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="store.loading.submitting || !selectedResumeId" @click="saveResume">
+          <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
+          <Save v-else class="h-3 w-3" /> 保存
+        </button>
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId" @click="printResume">
+          <Download class="h-3 w-3" /> 打印 / 导出 PDF
+        </button>
+        <button class="flex items-center gap-1 rounded-md border border-personal-200 px-3 py-1 text-xs text-personal-700 hover:bg-personal-50 disabled:opacity-50" :disabled="!selectedResumeId" @click="downloadPdf">
+          <Download class="h-3 w-3" /> 下载 PDF
+        </button>
+        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="quickAnalyze">
+          <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
+          <Sparkles v-else class="h-3 w-3" /> AI 优化
+        </button>
+      </div>
+    </div>
+
+    <!-- 主体区域 -->
+    <div class="flex flex-1 overflow-hidden">
+      <!-- 编辑/预览区 -->
+      <div class="flex-1 overflow-auto scrollbar-thin">
+        <!-- 加载状态 -->
+        <div v-if="store.loading.resumes" class="flex h-full items-center justify-center">
+          <Loader2 class="h-6 w-6 animate-spin text-personal-500" />
+        </div>
+        <!-- 空状态 -->
+        <div v-else-if="store.resumes.length === 0" class="flex h-full flex-col items-center justify-center text-gray-400">
+          <FileText class="h-10 w-10" />
+          <p class="mt-3 text-xs">还没有简历，先创建一份吧</p>
+          <button class="mt-4 flex items-center gap-1 rounded-md bg-personal-700 px-3 py-2 text-xs font-medium text-white hover:bg-personal-800" @click="router.push('/quick-create')">
+            <Plus class="h-3.5 w-3.5" /> 快速创建简历
+          </button>
+        </div>
+        <!-- 编辑模式 -->
+        <div v-else-if="activeTab === 'edit'" class="mx-auto max-w-3xl p-6 font-mono">
+          <!-- 基本信息 -->
+          <div class="mb-6">
+            <div class="mb-2 flex items-center gap-2">
+              <FileText class="h-4 w-4 text-personal-600" />
+              <h3 class="text-sm font-bold text-gray-800">// 基本信息</h3>
+            </div>
+            <div class="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-white p-4">
+              <div>
+                <label class="text-[10px] text-gray-400">name</label>
+                <input v-model="editContent.basicInfo.name" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div>
+                <label class="text-[10px] text-gray-400">phone</label>
+                <input v-model="editContent.basicInfo.phone" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div>
+                <label class="text-[10px] text-gray-400">email</label>
+                <input v-model="editContent.basicInfo.email" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div>
+                <label class="text-[10px] text-gray-400">location</label>
+                <input v-model="editContent.basicInfo.location" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div class="col-span-2">
+                <div class="flex items-center justify-between">
+                  <label class="text-[10px] text-gray-400">summary</label>
+                  <button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-50" :disabled="fieldOptimizing || !editContent.basicInfo.summary.trim()" @click="openFieldOptimization(findEditableAiTarget('basicInfo.summary')!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button>
+                </div>
+                <textarea v-model="editContent.basicInfo.summary" rows="2" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <!-- 工作经历 -->
+          <div class="mb-6">
+            <div class="mb-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <FileText class="h-4 w-4 text-personal-600" />
+                <h3 class="text-sm font-bold text-gray-800">// 工作经历</h3>
+              </div>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addExperience">
+                <Plus class="h-3 w-3" /> 添加
+              </button>
+            </div>
+            <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
+              <div class="mb-2 flex items-center justify-between">
+                <div class="grid flex-1 grid-cols-2 gap-3">
+                  <input v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                </div>
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeExperience(idx)">
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <input v-model="exp.startDate" placeholder="开始时间 如 2023-01" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="exp.endDate" placeholder="结束时间 如 2025-01" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div class="mt-3">
+                <div class="mb-1 flex items-center justify-between">
+                  <label class="text-[10px] text-gray-400">工作内容（多条）</label>
+                  <button class="flex items-center gap-1 text-[10px] text-personal-600 hover:underline" @click="addBullet(idx)">
+                    <Plus class="h-2.5 w-2.5" /> 添加一条
+                  </button>
+                </div>
+                <div v-for="(b, bi) in exp.bullets" :key="bi" class="mb-1.5 flex items-start gap-2">
+                  <textarea v-model="exp.bullets[bi]" rows="1" placeholder="描述一条工作内容/成果" class="flex-1 border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+                  <button class="mt-1 text-personal-500 hover:text-personal-800 disabled:opacity-30" :disabled="fieldOptimizing || !String(exp.bullets[bi] || '').trim()" aria-label="单独优化该条工作经历" @click="openFieldOptimization(findEditableAiTarget(`experience.${idx}.bullets.${bi}`)!)"><Wand2 class="h-3 w-3" /></button>
+                  <button class="mt-1 text-gray-300 hover:text-red-500" @click="removeBullet(idx, bi)">
+                    <X class="h-3 w-3" />
+                  </button>
+                </div>
+                <div v-if="!exp.bullets || exp.bullets.length === 0" class="text-[10px] text-gray-300">暂无工作内容，点击"添加一条"</div>
+              </div>
+            </div>
+            <div v-if="editContent.experience.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
+              暂无工作经历，点击"添加"按钮新增
+            </div>
+          </div>
+
+          <!-- 教育背景 -->
+          <div class="mb-6">
+            <div class="mb-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <FileText class="h-4 w-4 text-personal-600" />
+                <h3 class="text-sm font-bold text-gray-800">// 教育背景</h3>
+              </div>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addEducation">
+                <Plus class="h-3 w-3" /> 添加
+              </button>
+            </div>
+            <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
+              <div class="mb-2 flex items-center justify-between">
+                <div class="grid flex-1 grid-cols-2 gap-3">
+                  <input v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input v-model="edu.major" placeholder="专业" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                </div>
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeEducation(idx)">
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div class="grid grid-cols-3 gap-3">
+                <input v-model="edu.degree" placeholder="学位 如 本科" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="edu.startDate" placeholder="开始时间 如 2019-09" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="edu.endDate" placeholder="结束时间 如 2023-06" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+              </div>
+              <div class="mt-2">
+                <input v-model="edu.gpa" placeholder="GPA（选填）如 3.8/4.0" class="w-full border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+              </div>
+            </div>
+            <div v-if="editContent.education.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
+              暂无教育背景，点击"添加"按钮新增
+            </div>
+          </div>
+
+          <!-- 项目经历 -->
+          <div class="mb-6">
+            <div class="mb-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <FileText class="h-4 w-4 text-personal-600" />
+                <h3 class="text-sm font-bold text-gray-800">// 项目经历</h3>
+              </div>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addProject">
+                <Plus class="h-3 w-3" /> 添加
+              </button>
+            </div>
+            <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
+              <div class="mb-2 flex items-center justify-between">
+                <div class="grid flex-1 grid-cols-2 gap-3">
+                  <input v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input v-model="proj.role" placeholder="担任角色 如 前端负责人" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                </div>
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeProject(idx)">
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div class="mt-2">
+                <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目描述</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.description || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.description`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
+                <textarea v-model="proj.description" rows="2" placeholder="项目内容、技术栈、职责等" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+              </div>
+              <div class="mt-2">
+                <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目成果</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.result || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.result`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
+                <textarea v-model="proj.result" rows="1" placeholder="量化成果 如 性能提升 40%" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+              </div>
+            </div>
+            <div v-if="editContent.projects.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
+              暂无项目经历，点击"添加"按钮新增
+            </div>
+          </div>
+
+          <!-- 技能 -->
+          <div class="mb-6">
+            <div class="mb-2 flex items-center gap-2">
+              <FileText class="h-4 w-4 text-personal-600" />
+              <h3 class="text-sm font-bold text-gray-800">// 技能</h3>
+            </div>
+            <div class="rounded-lg border border-gray-200 bg-white p-4">
+              <label class="text-[10px] text-gray-400">technical[]</label>
+              <div class="mt-1 flex flex-wrap gap-1.5">
+                <span v-for="(s, i) in editContent.skills.technical" :key="i" class="flex items-center gap-1 rounded bg-personal-50 px-2 py-0.5 text-xs text-personal-700">
+                  {{ s }}
+                  <button class="text-personal-400 hover:text-red-500" @click="removeTechnicalSkill(i)">
+                    <X class="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              </div>
+              <div class="mt-2 flex gap-1.5">
+                <input v-model="newTechnicalSkill" placeholder="输入技术技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addTechnicalSkill" />
+                <button class="flex items-center gap-1 rounded bg-personal-50 px-2 py-1 text-[10px] text-personal-700 hover:bg-personal-100" @click="addTechnicalSkill">
+                  <Plus class="h-2.5 w-2.5" /> 添加
+                </button>
+              </div>
+              <label class="mt-3 block text-[10px] text-gray-400">soft[]</label>
+              <div class="mt-1 flex flex-wrap gap-1.5">
+                <span v-for="(s, i) in editContent.skills.soft" :key="i" class="flex items-center gap-1 rounded bg-purple-50 px-2 py-0.5 text-xs text-purple-700">
+                  {{ s }}
+                  <button class="text-purple-400 hover:text-red-500" @click="removeSoftSkill(i)">
+                    <X class="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              </div>
+              <div class="mt-2 flex gap-1.5">
+                <input v-model="newSoftSkill" placeholder="输入软技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addSoftSkill" />
+                <button class="flex items-center gap-1 rounded bg-purple-50 px-2 py-1 text-[10px] text-purple-700 hover:bg-purple-100" @click="addSoftSkill">
+                  <Plus class="h-2.5 w-2.5" /> 添加
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
+        <div ref="resumePreview" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
+          <!-- 头部：姓名 + 联系方式 + 个人简介 -->
+          <header class="tpl-identity-card" :class="headerClass">
+            <div class="tpl-name-panel">
+              <p class="tpl-name-label">个人简历</p>
+              <h1 class="tpl-name">{{ editContent.basicInfo.name || '未填写姓名' }}</h1>
+            </div>
+            <dl class="tpl-contact-grid" aria-label="个人联系信息">
+              <div v-if="editContent.basicInfo.phone"><dt>电话</dt><dd>{{ editContent.basicInfo.phone }}</dd></div>
+              <div v-if="editContent.basicInfo.email"><dt>邮箱</dt><dd>{{ editContent.basicInfo.email }}</dd></div>
+              <div v-if="editContent.basicInfo.location"><dt>所在地</dt><dd>{{ editContent.basicInfo.location }}</dd></div>
+              <div v-for="link in editContent.basicInfo.links" :key="link"><dt>链接</dt><dd>{{ link }}</dd></div>
+              <div v-if="!editContent.basicInfo.phone && !editContent.basicInfo.email && !editContent.basicInfo.location && !editContent.basicInfo.links?.length" class="tpl-contact-empty">请在编辑区补充电话、邮箱和所在地</div>
+            </dl>
+            <div class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
+          </header>
+          <p v-if="editContent.basicInfo.summary" class="tpl-summary">{{ editContent.basicInfo.summary }}</p>
+
+          <!-- 双栏/侧栏布局：主内容区 + 侧栏 -->
+          <div class="tpl-body" :class="{ 'tpl-body-grid': templateConfig.layout !== 'single-column' }">
+            <div class="tpl-main">
+              <!-- 教育背景 -->
+              <div v-if="editContent.education.length > 0" class="mt-6 tpl-section">
+                <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">教育背景</h2>
+                <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3">
+                  <div class="flex items-center justify-between">
+                    <h3 class="font-semibold text-gray-800">{{ edu.school }} · {{ edu.major }}</h3>
+                    <span class="text-xs text-gray-400">{{ edu.startDate }} - {{ edu.endDate }}</span>
+                  </div>
+                  <p class="mt-0.5 text-sm text-gray-500">
+                    {{ edu.degree }}<template v-if="edu.gpa"> · GPA: {{ edu.gpa }}</template>
+                  </p>
+                  <p v-if="edu.courses?.length" class="mt-1 text-xs text-gray-500">核心课程：{{ edu.courses.join('、') }}</p>
+                  <p v-if="edu.honors" class="mt-1 text-xs text-gray-500">荣誉：{{ edu.honors }}</p>
+                </div>
+              </div>
+
+              <!-- 工作经历 -->
+              <div v-if="editContent.experience.length > 0" class="mt-6 tpl-section">
+                <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">工作经历</h2>
+                <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-4">
+                  <div class="flex items-center justify-between">
+                    <h3 class="font-semibold text-gray-800">{{ exp.company }} · {{ exp.position }}</h3>
+                    <span class="text-xs text-gray-400">{{ exp.startDate }} - {{ exp.endDate }}</span>
+                  </div>
+                  <ul class="mt-1 ml-4 list-disc text-sm text-gray-600">
+                    <li v-for="(b, i) in exp.bullets" :key="i">{{ b }}</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- 项目经历 -->
+              <div v-if="editContent.projects.length > 0" class="mt-6 tpl-section">
+                <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">项目经历</h2>
+                <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-4">
+                  <div class="flex items-center justify-between">
+                    <h3 class="font-semibold text-gray-800">{{ proj.name }}<template v-if="proj.role"> · {{ proj.role }}</template></h3>
+                  </div>
+                  <p v-if="proj.description" class="mt-1 text-sm text-gray-600">{{ proj.description }}</p>
+                  <p v-if="proj.techStack?.length" class="mt-1 text-xs text-gray-500">技术：{{ proj.techStack.join('、') }}</p>
+                  <p v-if="proj.link" class="mt-1 break-all text-xs text-gray-500">{{ proj.link }}</p>
+                  <p v-if="proj.result" class="mt-0.5 text-sm tpl-text-primary">成果：{{ proj.result }}</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- 侧栏（双栏/侧栏布局时显示技能） -->
+            <aside v-if="templateConfig.layout !== 'single-column' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0)" class="tpl-sidebar mt-6">
+              <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
+              <div class="tpl-skill-groups">
+                <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
+                <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
+                <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
+                <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
+                <div v-if="editContent.certifications?.length" class="mt-4">
+                  <p class="tpl-skill-label">证书</p>
+                  <p class="text-sm text-gray-600">{{ editContent.certifications.join('、') }}</p>
+                </div>
+                <div v-if="editContent.languages?.length" class="mt-4">
+                  <p class="tpl-skill-label">语言能力</p>
+                  <p class="text-sm text-gray-600">{{ editContent.languages.join('、') }}</p>
+                </div>
+              </div>
+            </aside>
+          </div>
+
+          <!-- 单栏布局时技能显示在主区 -->
+          <div v-if="templateConfig.layout === 'single-column' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0)" class="mt-6 tpl-section">
+            <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
+            <div class="tpl-skill-groups">
+              <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
+              <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
+              <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
+              <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
+              <div v-if="editContent.certifications?.length || editContent.languages?.length" class="mt-4 space-y-2 text-sm text-gray-600">
+                <p v-if="editContent.certifications?.length"><span class="font-medium text-gray-700">证书：</span>{{ editContent.certifications.join('、') }}</p>
+                <p v-if="editContent.languages?.length"><span class="font-medium text-gray-700">语言能力：</span>{{ editContent.languages.join('、') }}</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 空简历提示 -->
+          <div
+            v-if="!editContent.basicInfo.name
+              && editContent.education.length === 0
+              && editContent.experience.length === 0
+              && editContent.projects.length === 0
+              && editContent.skills.technical.length === 0
+              && editContent.skills.soft.length === 0"
+            class="py-12 text-center text-sm text-gray-400"
+          >
+            该简历暂无内容，请切换到编辑模式填写
+          </div>
+        </div>
+      </div>
+
+      <!-- AI 辅助面板 -->
+      <div v-if="aiPanelOpen" class="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-200 px-4 py-2">
+          <div class="flex items-center gap-2">
+            <div class="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-personal-500 to-personal-700">
+              <Sparkles class="h-3 w-3 text-white" />
+            </div>
+            <span class="text-xs font-bold text-gray-700">AI 助手</span>
+          </div>
+          <button class="text-gray-400 hover:text-gray-600" @click="aiPanelOpen = false">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <!-- 状态信息 -->
+        <div class="border-b border-gray-100 px-4 py-3">
+          <div class="grid grid-cols-4 gap-2 text-center">
+            <div v-for="s in stats" :key="s.label">
+              <p class="text-lg font-bold text-personal-700">{{ s.value }}</p>
+              <p class="text-[9px] text-gray-400">{{ s.label }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 快捷操作 -->
+        <div class="border-b border-gray-100 p-3">
+          <p class="mb-2 text-[10px] font-medium text-gray-400">快捷指令</p>
+          <label class="mb-2 block text-[10px] text-gray-500">AI 选择当前字段
+            <select v-model="assistantTargetKey" class="mt-1 w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700 outline-none focus:border-personal-500">
+              <option v-for="target in editableAiTargets" :key="target.key" :value="target.key">{{ target.label }}</option>
+            </select>
+          </label>
+          <div class="space-y-1.5">
+            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickOptimize">
+              <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
+              <Wand2 v-else class="h-3 w-3" /> 优化当前段落的表达
+            </button>
+            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickExpand">
+              <Zap class="h-3 w-3" /> 补充量化数据建议
+            </button>
+            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickAnalyze">
+              <Lightbulb class="h-3 w-3" /> AI 分析简历匹配度
+            </button>
+          </div>
+        </div>
+
+        <div v-if="aiAssistantResult" class="border-b border-personal-100 bg-personal-50/60 p-3">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[10px] font-semibold text-personal-800">{{ aiAssistantResultTitle }}</p>
+            <button class="inline-flex shrink-0 items-center gap-1 rounded border border-personal-200 bg-white px-2 py-1 text-[10px] text-personal-700 hover:bg-personal-100" @click="copyAssistantResult"><Copy class="h-3 w-3" /> 复制</button>
+          </div>
+          <p class="mt-2 max-h-36 overflow-auto whitespace-pre-wrap text-xs leading-5 text-gray-700">{{ aiAssistantResult }}</p>
+          <p class="mt-2 text-[10px] leading-4 text-gray-500">这是可审阅草稿。使用下方对比窗口确认后，才会写入当前选择的简历字段。</p>
+        </div>
+
+        <!-- AI 建议列表（来自真实 API） -->
+        <div class="flex-1 space-y-3 overflow-auto p-3 scrollbar-thin">
+          <div v-if="aiLoading" class="flex items-center justify-center py-4">
+            <Loader2 class="h-4 w-4 animate-spin text-personal-500" />
+            <span class="ml-2 text-xs text-gray-400">AI 分析中...</span>
+          </div>
+          <div v-else-if="suggestions.length === 0" class="py-4 text-center text-xs text-gray-400">
+            点击"快捷指令"或"AI 优化"按钮获取建议
+          </div>
+          <button v-if="store.lastSuggestionUndo" class="flex w-full items-center justify-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100" @click="undoLastSuggestion">
+            <Undo2 class="h-3 w-3" /> 撤销最近采纳
+          </button>
+          <div v-for="sug in suggestions" :key="sug.id" class="rounded-lg bg-personal-50 p-3">
+            <div class="flex items-center justify-between">
+              <p class="text-[10px] font-medium text-personal-700">{{ sug.type || 'AI 建议' }}</p>
+              <span v-if="sug.severity" class="rounded bg-personal-100 px-1.5 py-0.5 text-[9px] text-personal-700">{{ sug.severity }}</span>
+            </div>
+            <p class="mt-1 text-xs text-gray-600">{{ sug.reason }}</p>
+            <div v-if="sug.suggested" class="mt-1 whitespace-pre-wrap rounded bg-white p-2 text-xs text-gray-500">{{ sug.suggested }}</div>
+            <div class="mt-2 flex gap-2">
+              <button class="inline-flex items-center gap-1 rounded bg-personal-600 px-2 py-0.5 text-[10px] text-white hover:bg-personal-700" @click="openSuggestionPreview(sug)"><GitCompare class="h-3 w-3" /> 对比后采纳</button>
+              <button class="rounded bg-gray-200 px-2 py-0.5 text-[10px] text-gray-500 hover:bg-gray-300" @click="ignoreSuggestion(sug.id)">忽略</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 输入框 -->
+        <div class="border-t border-gray-200 p-3">
+          <div class="flex items-center gap-2">
+            <input
+              v-model="aiInput"
+              @keydown.enter="sendAiCommand"
+              :placeholder="`告诉 AI 如何优化${selectedAssistantTarget?.label || '当前字段'}...`"
+              :disabled="aiLoading"
+              class="flex-1 rounded-md border border-gray-200 px-3 py-1.5 text-xs focus:border-personal-500 focus:outline-none disabled:opacity-50"
+            />
+            <button class="rounded-md bg-personal-700 px-3 py-1.5 text-xs text-white hover:bg-personal-800 disabled:opacity-50" :disabled="aiLoading || !aiInput.trim()" @click="sendAiCommand">
+              <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
+              <span v-else>发送</span>
+            </button>
+          </div>
+          <p class="mt-1.5 flex items-center gap-1 text-[9px] text-gray-400">
+            <Clock class="h-2 w-2" /> 当前字段：{{ selectedAssistantTarget?.label || '无' }} · 模型：{{ modelInfo }}
+          </p>
+        </div>
+      </div>
+
+      <!-- 展开按钮 -->
+      <button v-else class="flex w-8 items-center justify-center border-l border-gray-200 bg-white text-gray-400 hover:text-personal-600" @click="aiPanelOpen = true">
+        <Sparkles class="h-4 w-4" />
+      </button>
+    </div>
+
+    <div v-if="selectedSuggestion" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="确认采纳 AI 建议">
+      <div class="max-h-[88vh] w-full max-w-4xl overflow-auto rounded-xl border border-gray-200 bg-white shadow-xl">
+        <div class="flex items-start justify-between border-b border-gray-100 px-5 py-4">
+          <div><h2 class="text-sm font-semibold text-gray-900">确认应用建议</h2><p class="mt-1 text-xs text-gray-500">应用前会自动保存版本快照；建议按条编辑后再确认。</p></div>
+          <button class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700" aria-label="关闭建议对比" @click="selectedSuggestion = null"><X class="h-4 w-4" /></button>
+        </div>
+        <div class="grid gap-4 p-5 md:grid-cols-2">
+          <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ suggestionCurrentValue() || '此建议会新增内容，没有可替换的原文。' }}</p></section>
+          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><div class="flex items-center justify-between"><div><h3 class="text-xs font-semibold text-personal-800">应用后（字段级编辑）</h3><p class="mt-1 text-[10px] text-personal-700">将更新：{{ suggestionTargetLabel }}</p></div><button v-if="suggestionFieldDraft?.field === 'experienceBullets'" class="text-xs font-medium text-personal-700 hover:text-personal-900" @click="addSuggestionDraftLine">添加一条</button></div><p v-if="!suggestionTargetSection || !suggestionFieldDraft" class="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">该建议没有可安全应用的字段。请重新生成建议，避免误改简历内容。</p><label v-else-if="!Array.isArray(suggestionFieldDraft.value)" class="mt-2 block text-[10px] text-personal-800">{{ suggestionFieldDraft.label }}<textarea v-if="suggestionFieldDraft.field !== 'email'" v-model="suggestionFieldDraft.value as string" rows="5" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" /><input v-else v-model="suggestionFieldDraft.value as string" type="email" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" /></label><div v-else class="mt-2 space-y-2"><div v-for="(_, index) in suggestionDraftLines" :key="index" class="flex gap-2"><textarea v-model="suggestionDraftLines[index]" rows="2" class="min-w-0 flex-1 rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" :aria-label="`建议第 ${index + 1} 条`" /><button class="rounded p-1 text-gray-400 hover:bg-white hover:text-red-600 disabled:opacity-30" :disabled="suggestionDraftLines.length === 1" :aria-label="`删除第 ${index + 1} 条建议`" @click="removeSuggestionDraftLine(index)"><Trash2 class="h-4 w-4" /></button></div></div><div v-if="suggestionFieldDraft" class="mt-3 border-t border-personal-100 pt-3">
+  <label class="block text-[10px] font-medium text-personal-800">不满意？告诉 AI 这条内容需要怎样调整
+    <input v-model="refinementInstruction" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-personal-600" placeholder="例如：更简洁、突出技术决策、保留原有事实" />
+  </label>
+  <div class="mt-2 flex flex-wrap gap-2">
+    <button class="rounded border border-personal-200 bg-white px-2.5 py-1.5 text-xs font-medium text-personal-700 hover:bg-personal-100 disabled:opacity-50" :disabled="refiningSuggestion || applyingSuggestion || !suggestionFieldDraft" @click="refineSuggestionWithAi">
+      <Loader2 v-if="refiningSuggestion" class="h-3 w-3 animate-spin" /><Wand2 v-else class="h-3 w-3" /> AI 再次修改
+    </button>
+    <button id="confirm-apply-suggestion" class="rounded bg-personal-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft" @click="applySuggestion(selectedSuggestion.id)">
+      <Loader2 v-if="applyingSuggestion" class="h-3 w-3 animate-spin" /><Check v-else class="h-3 w-3" /> 确认应用 {{ suggestionTargetLabel }}
+    </button>
+  </div>
+</div></section>
+        </div>
+        <div class="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4"><button class="btn-personal-outline text-xs" :disabled="applyingSuggestion" @click="selectedSuggestion = null">取消</button><button class="btn-personal text-xs" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft" @click="applySuggestion(selectedSuggestion.id)"><Loader2 v-if="applyingSuggestion" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 保存快照并采纳 {{ suggestionTargetLabel }}</button></div>
+      </div>
+    </div>
+    <div v-if="fieldOptimizationDraft" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="确认单项 AI 优化">
+      <div class="max-h-[88vh] w-full max-w-4xl overflow-auto rounded-xl border border-gray-200 bg-white shadow-xl">
+        <div class="flex items-start justify-between border-b border-gray-100 px-5 py-4">
+          <div><h2 class="text-sm font-semibold text-gray-900">单项 AI 优化对比</h2><p class="mt-1 text-xs text-gray-500">目标字段：{{ fieldOptimizationDraft.target.label }}。应用前会自动创建版本快照。</p></div>
+          <button class="rounded p-1 text-gray-400 hover:bg-gray-100" aria-label="关闭单项优化对比" @click="fieldOptimizationDraft = null"><X class="h-4 w-4" /></button>
+        </div>
+        <div class="grid gap-4 p-5 md:grid-cols-2">
+          <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ fieldOptimizationDraft.before }}</p></section>
+          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><h3 class="text-xs font-semibold text-personal-800">应用后（可编辑）</h3><textarea v-model="fieldOptimizationDraft.after" rows="9" class="mt-2 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm leading-6 text-gray-700 outline-none focus:border-personal-600" /></section>
+        </div>
+        <div class="border-t border-gray-100 px-5 py-4">
+          <label class="block text-xs text-gray-600">不满意？补充要求后再次生成<input v-model="fieldOptimizationDraft.instruction" class="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs outline-none focus:border-personal-500" placeholder="例如：更精简，突出技术决策，不添加未经证实的数据" /></label>
+          <div class="mt-3 flex justify-end gap-2"><button class="btn-personal-outline text-xs" :disabled="fieldOptimizing || fieldApplying" @click="rerunFieldOptimization"><Loader2 v-if="fieldOptimizing" class="h-3.5 w-3.5 animate-spin" /><Wand2 v-else class="h-3.5 w-3.5" /> AI 再次优化</button><button class="btn-personal text-xs" :disabled="fieldOptimizing || fieldApplying || !fieldOptimizationDraft.after.trim()" @click="confirmFieldOptimization"><Loader2 v-if="fieldApplying" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 创建快照并应用</button></div>
+        </div>
+      </div>
+    </div>
+    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :saving="uploadingResume" @close="importDraft = null" @confirm="confirmImportDraft" />
+  </div>
+</template>
+
+<style scoped>
+/* ===== 模板配置驱动的预览样式 ===== */
+/* 主题色变量由 previewStyle 通过 --tpl-primary 注入 */
+
+/* 主题色相关 */
+.tpl-text-primary {
+  color: var(--tpl-primary);
+}
+.tpl-bg-primary {
+  background-color: var(--tpl-primary);
+}
+
+/* 头部分隔线（默认左对齐） */
+.tpl-identity-card { display: grid; grid-template-columns: minmax(8rem, 0.9fr) minmax(0, 2fr) 5.4rem; align-items: center; gap: 1.25rem; min-height: 7.25rem; padding: 0 0 1rem; border-bottom: 2px solid var(--tpl-primary); }
+.tpl-name-panel { align-self: stretch; display: flex; flex-direction: column; justify-content: center; border-right: 1px solid #e5e7eb; }
+.tpl-name-label { margin: 0 0 0.45rem; color: var(--tpl-primary); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.16em; }
+.tpl-name { margin: 0; color: #111827; font-size: 2rem; font-weight: 800; letter-spacing: 0.08em; line-height: 1.1; }
+.tpl-contact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem 1rem; margin: 0; font-size: 0.78rem; }
+.tpl-contact-grid > div { display: flex; min-width: 0; gap: 0.45rem; }
+.tpl-contact-grid dt { flex: 0 0 auto; color: #6b7280; font-weight: 600; }
+.tpl-contact-grid dd { min-width: 0; margin: 0; color: #374151; overflow-wrap: anywhere; }
+.tpl-contact-empty { grid-column: 1 / -1; color: #9ca3af; }
+.tpl-photo-slot { display: flex; width: 5.4rem; height: 6.6rem; align-items: center; justify-content: center; border: 1px solid #9ca3af; background: #fafafa; color: #6b7280; font-size: 0.7rem; letter-spacing: 0.12em; }
+.tpl-summary { margin: 0.9rem 0 0; color: #374151; font-size: 0.92rem; line-height: 1.65; }
+
+.tpl-header {
+  border-bottom: 2px solid var(--tpl-primary);
+}
+/* 居中头部 */
+.tpl-header-centered {
+  text-align: center;
+  border-bottom: 2px solid var(--tpl-primary);
+}
+.tpl-header-centered .tpl-header-main {
+  justify-content: center;
+}
+/* 横幅头部 */
+.tpl-header-banner {
+  background-color: var(--tpl-primary);
+  padding: 1rem 1.5rem;
+  margin: -2.5rem -2.5rem 1.5rem -2.5rem;
+  border-bottom: none;
+}
+.tpl-header-banner .tpl-name {
+  color: #fff;
+}
+.tpl-header-banner p {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* 区块标题下划线 */
+.tpl-section-title {
+  border-bottom: 1px solid var(--tpl-primary);
+  display: inline-block;
+  padding-bottom: 2px;
+}
+.tpl-skill-label {
+  margin-bottom: 0.45rem;
+  color: #6b7280;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.tpl-skill-text {
+  color: #374151;
+  word-break: break-word;
+}
+.tpl-skill-list { margin: 0; }
+.tpl-skill-row { display: grid; grid-template-columns: 5.8rem minmax(0, 1fr); gap: 0.75rem; padding: 0.3rem 0; border-bottom: 1px solid #f1f5f9; font-size: 0.88rem; line-height: 1.65; }
+.tpl-skill-row:last-child { border-bottom: 0; }
+.tpl-skill-row dt { color: #475569; font-weight: 700; }
+.tpl-skill-row dd { margin: 0; color: #374151; word-break: break-word; }
+.tpl-section,
+.tpl-header,
+.tpl-main > div,
+.tpl-sidebar {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+/* 布局：双栏 */
+.tpl-layout-two-column .tpl-body-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 1.5rem;
+}
+/* 布局：侧栏 */
+.tpl-layout-sidebar .tpl-body-grid {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 1.5rem;
+}
+.tpl-layout-sidebar .tpl-sidebar {
+  order: -1;
+  margin-top: 1.5rem;
+  padding-right: 1rem;
+  border-right: 1px solid #e5e7eb;
+}
+.tpl-layout-business {
+  padding: 3rem;
+  color: #172033;
+}
+.tpl-layout-business .tpl-header {
+  border-bottom-width: 1px;
+  letter-spacing: 0.01em;
+}
+.tpl-layout-business .tpl-identity-card { border-bottom-width: 1px; }
+.tpl-layout-business .tpl-name { font-family: Georgia, 'Times New Roman', serif; }
+.tpl-layout-business .tpl-body-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(11rem, 0.8fr);
+  gap: 2.4rem;
+}
+.tpl-layout-business .tpl-sidebar {
+  margin-top: 1.5rem;
+  padding-left: 1.35rem;
+  border-left: 1px solid #d1d5db;
+}
+.tpl-layout-business .tpl-section-title {
+  border-bottom: 0;
+  font-family: Georgia, 'Times New Roman', serif;
+  letter-spacing: 0.04em;
+}
+.tpl-layout-creative {
+  overflow: hidden;
+  padding: 2.7rem;
+}
+.tpl-layout-creative .tpl-header-banner {
+  margin: -2.7rem -2.7rem 1.8rem;
+  padding: 2.25rem 2.7rem 1.9rem;
+}
+.tpl-layout-creative .tpl-identity-card { margin: -2.7rem -2.7rem 1.8rem; padding: 1.9rem 2.7rem; background: var(--tpl-primary); border: 0; }
+.tpl-layout-creative .tpl-name-panel { border-color: rgba(255, 255, 255, 0.35); }
+.tpl-layout-creative .tpl-name-label, .tpl-layout-creative .tpl-name, .tpl-layout-creative .tpl-contact-grid dt, .tpl-layout-creative .tpl-contact-grid dd { color: #fff; }
+.tpl-layout-creative .tpl-photo-slot { border-color: rgba(255, 255, 255, 0.65); background: transparent; color: #fff; }
+.tpl-layout-creative .tpl-body-grid {
+  display: grid;
+  grid-template-columns: minmax(10.5rem, 0.75fr) minmax(0, 1.75fr);
+  gap: 2rem;
+}
+.tpl-layout-creative .tpl-sidebar {
+  order: -1;
+  margin-top: 1.5rem;
+  padding-right: 1.35rem;
+  border-right: 2px solid var(--tpl-primary-border);
+}
+.tpl-layout-creative .tpl-section-title {
+  border-bottom-width: 2px;
+  letter-spacing: 0.02em;
+}
+.tpl-layout-creative .tpl-main > .tpl-section {
+  padding-left: 0.25rem;
+}
+.tpl-layout-academic {
+  padding: 3.25rem 3.5rem;
+  color: #1f2937;
+}
+.tpl-layout-academic .tpl-header {
+  border-bottom: 3px double var(--tpl-primary);
+  text-align: center;
+}
+.tpl-layout-academic .tpl-identity-card { border-bottom: 3px double var(--tpl-primary); }
+.tpl-layout-academic .tpl-name-panel { border-right: 0; }
+.tpl-layout-academic .tpl-header-main {
+  justify-content: center;
+}
+.tpl-layout-academic .tpl-section-title {
+  display: block;
+  border-bottom: 1px solid #9ca3af;
+  padding-bottom: 0.3rem;
+  font-family: Georgia, 'Times New Roman', serif;
+  letter-spacing: 0.08em;
+}
+.tpl-layout-ats {
+  padding: 2.5rem 2.75rem;
+  color: #111827;
+  font-size: 0.94rem;
+}
+.tpl-layout-ats .tpl-header,
+.tpl-layout-ats .tpl-section-title {
+  border-color: #111827;
+}
+.tpl-layout-ats .tpl-section-title {
+  display: block;
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.tpl-layout-ats .tpl-identity-card { border-color: #111827; }
+.tpl-layout-ats .tpl-photo-slot { border-color: #111827; background: #fff; }
+.tpl-layout-modern-sidebar {
+  padding: 2.75rem;
+}
+.tpl-layout-modern-sidebar .tpl-body-grid {
+  display: grid;
+  grid-template-columns: minmax(10rem, 0.8fr) minmax(0, 1.9fr);
+  gap: 2rem;
+}
+.tpl-layout-modern-sidebar .tpl-sidebar {
+  order: -1;
+  margin-top: 1.5rem;
+  padding-right: 1.25rem;
+  border-right: 1px solid var(--tpl-primary-border);
+}
+.tpl-layout-modern-sidebar .tpl-section-title {
+  border-bottom-width: 2px;
+}
+.tpl-layout-timeline {
+  padding: 3rem 3.25rem;
+}
+.tpl-layout-timeline .tpl-main {
+  border-left: 1px solid var(--tpl-primary-border);
+  padding-left: 1.4rem;
+}
+.tpl-layout-timeline .tpl-main > .tpl-section {
+  position: relative;
+}
+.tpl-layout-timeline .tpl-main > .tpl-section::before {
+  position: absolute;
+  top: 0.3rem;
+  left: -1.75rem;
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 2px solid var(--tpl-primary);
+  border-radius: 50%;
+  background: #fff;
+  content: '';
+}
+.tpl-layout-single-column .tpl-section-title {
+  font-weight: 800;
+}
+@media (max-width: 700px) {
+  .tpl-identity-card { grid-template-columns: 1fr 4.6rem; gap: 0.9rem; }
+  .tpl-name-panel { border-right: 0; }
+  .tpl-contact-grid { grid-column: 1 / -1; grid-row: 2; }
+  .tpl-photo-slot { grid-column: 2; grid-row: 1; width: 4.6rem; height: 5.6rem; }
+  .tpl-layout-business .tpl-body-grid,
+  .tpl-layout-creative .tpl-body-grid,
+  .tpl-layout-modern-sidebar .tpl-body-grid {
+    grid-template-columns: 1fr;
+  }
+  .tpl-layout-business .tpl-sidebar,
+  .tpl-layout-creative .tpl-sidebar {
+    order: initial;
+    padding: 0;
+    border: 0;
+  }
+}
+/* 布局：单栏（默认，无需额外样式） */
+</style>

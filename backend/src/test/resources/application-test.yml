@@ -1,0 +1,35 @@
+# 测试环境配置
+# 使用 H2 内存数据库，测试完成后自动销毁
+spring:
+  datasource:
+    url: jdbc:h2:mem:testdb;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+  h2:
+    console:
+      enabled: false
+
+# JWT 配置（测试专用密钥）
+app:
+  jwt:
+    secret: dGVzdC1qd3Qtc2VjcmV0LWtleS1mb3ItdW5pdC1hbmQtaW50ZWdyYXRpb24tdGVzdHMtb25seQ==
+    access-token-expiration: 3600000
+    refresh-token-expiration: 86400000
+    issuer: resumepro-test
+  security:
+    password-pepper: test-pepper-2026
+    aes-key: dGVzdC1hZXMta2V5LWZvci11bml0LWFuZC1pbnRlZ3JhdGlvbi10ZXN0cw==
+  cors:
+    allowed-origins: http://localhost:5173,http://localhost:5174
+
+# 禁用 DataInitializer 在测试中自动插入数据（由测试自行控制）
+app.test:
+  skip-data-init: true

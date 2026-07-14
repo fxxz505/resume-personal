@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { resumePdfFileName } from '../src/utils/resumePdf.ts'
+import { groupTechnicalSkills } from '../src/utils/skillGroups.ts'
+import { readFile } from 'node:fs/promises'
+
+const resume = {
+  title: '张三-前端开发',
+  content: {
+    basicInfo: { name: '张三', phone: '13800138000', email: 'zhang@example.com', location: '上海', summary: '专注于前端工程化与用户体验。' },
+    education: [{ school: '示例大学', major: '计算机科学', degree: '本科', startDate: '2022.09', endDate: '2026.06' }],
+    experience: [{ company: '示例科技', position: '前端实习生', startDate: '2025.06', endDate: '2025.09', bullets: ['负责后台页面开发和组件封装。'] }],
+    projects: [{ name: '校园二手交易平台', role: '前端开发', description: '完成商品发布、搜索和消息页面。', result: '请补充可核实的项目成果。' }],
+    skills: { technical: ['Vue', 'TypeScript'], soft: ['沟通协作'] },
+  },
+}
+
+assert.equal(resumePdfFileName(resume), '张三-前端开发.pdf')
+
+assert.deepEqual(
+  groupTechnicalSkills(['Java', 'SpringBoot', 'MySQL', 'Redis', 'Vue3', 'Element Plus', 'Linux', '沟通协作']),
+  [
+    { label: '后端与框架', skills: ['Java', 'SpringBoot'] },
+    { label: '数据与缓存', skills: ['MySQL', 'Redis'] },
+    { label: '前端开发', skills: ['Vue3', 'Element Plus'] },
+    { label: '工程与其他', skills: ['Linux', '沟通协作'] },
+  ],
+  'technical skills must be grouped into readable resume rows',
+)
+const longSkillRows = groupTechnicalSkills(['Java：基础扎实，精通集合、多线程、IO/NIO；熟悉 Sa-Token、WebSocket、MyBatis-Plus | 前端：熟练 Vue3、Element Plus、Pinia、Axios，可独立开发页面 | 数据与缓存：熟悉 MySQL 索引、事务、锁；了解 Redis 缓存策略 | Linux 基础'])
+assert.equal(longSkillRows.length, 4, 'one long imported skill description must split into distinct resume rows')
+assert.deepEqual(longSkillRows.map((item) => item.label), ['后端与框架', '数据与缓存', '前端开发', '工程与其他'])
+
+const [pdfUtility, workspace] = await Promise.all([
+  readFile(new URL('../src/utils/resumePdf.ts', import.meta.url), 'utf8'),
+  readFile(new URL('../src/views/personal/WorkspacePage.vue', import.meta.url), 'utf8'),
+])
+const [quickCreate, templates, resumeTypes] = await Promise.all([
+  readFile(new URL('../src/views/personal/QuickCreateResumePage.vue', import.meta.url), 'utf8'),
+  readFile(new URL('../src/api/index.ts', import.meta.url), 'utf8'),
+  readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8'),
+])
+assert.match(pdfUtility, /printWindow\.print\(\)/, 'PDF export must use the browser print engine for reliable Chinese glyphs')
+assert.match(pdfUtility, /printPreviewAsPdf/, 'PDF utility must provide a print-based PDF export')
+assert.doesNotMatch(pdfUtility, /html2pdf\.js/, 'PDF export must not rasterize Chinese text through html2canvas')
+assert.match(workspace, /ref="resumePreview"/, 'workspace preview must be the source of PDF export')
+assert.match(workspace, /printResume/, 'workspace must route PDF export through native print')
+assert.match(workspace, /changeTemplate\(\(\$event\.target/, 'workspace must expose a template selector')
+assert.doesNotMatch(workspace, /showSkillsBar/, 'resume preview must not use subjective skill progress bars')
+assert.doesNotMatch(workspace, /tpl-bg-primary-soft px-3 py-1 text-sm/, 'printed skills must not be rendered as color blocks')
+assert.match(workspace, /tpl-skill-text/, 'skills must be rendered as printer-friendly text')
+assert.match(workspace, /groupedTechnicalSkills/, 'technical skills must be grouped for resume preview')
+assert.match(workspace, /tpl-skill-row/, 'skill categories must render as separate printer-friendly rows')
+assert.match(workspace, /tpl-layout-business/, 'business template must have dedicated layout rules')
+assert.match(workspace, /tpl-layout-creative/, 'creative template must have dedicated layout rules')
+assert.match(workspace, /tpl-layout-academic/, 'academic template must have dedicated layout rules')
+assert.doesNotMatch(workspace, /color-mix\s*\(/, 'html2canvas cannot export CSS color-mix functions')
+assert.doesNotMatch(workspace, /\bcolor\s*\(/, 'html2canvas cannot export CSS color() functions')
+assert.match(templates, /tpl-ats-single-column/, 'templates must include an ATS-friendly single-column layout')
+assert.match(templates, /tpl-modern-sidebar/, 'templates must include a modern sidebar layout')
+assert.match(workspace, /tpl-layout-ats/, 'ATS template must have dedicated layout rules')
+assert.match(workspace, /tpl-layout-modern-sidebar/, 'modern sidebar template must have dedicated layout rules')
+assert.match(workspace, /tpl-identity-card/, 'resume preview must use a dedicated identity information layout')
+assert.match(workspace, /tpl-photo-slot/, 'resume preview must reserve a professional photo position')
+assert.match(workspace, /tpl-contact-grid/, 'resume preview must organize contact details outside the name heading')
+assert.doesNotMatch(workspace, /tpl-header-main.*flex items-center gap-4/, 'resume identity layout must not rely on the legacy title-row contact layout')
+assert.match(quickCreate, /availability/, 'quick creation must capture availability')
+assert.match(quickCreate, /portfolioLink/, 'quick creation must capture a portfolio link')
+assert.match(quickCreate, /certifications/, 'quick creation must capture certifications')
+assert.match(quickCreate, /projectTechStack/, 'quick creation must capture project technology')
+assert.match(quickCreate, /selfIntroduction/, 'quick creation must capture a self introduction')
+assert.match(resumeTypes, /certifications\??: string\[\]/, 'resume content must retain certifications')
+assert.match(resumeTypes, /languages\??: string\[\]/, 'resume content must retain language abilities')

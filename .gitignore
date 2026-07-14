@@ -1,0 +1,51 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+dev-dist
+tmp
+*.local
+
+# Local user data and credentials
+.env
+.env.*
+!.env.example
+backend/data/
+backend/*.log
+backend/target/
+*.mv.db
+*.trace.db
+*.sqlite
+*.sqlite3
+*backup*.json
+*export*.json
+
+# Local-only AI conversations, API key exports and private planning notes
+local-private/
+local-notes/
+ai-conversations/
+ai-chat-history.*
+api-keys.*
+model-secrets.*
+resumepro-backup*.json
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.vite
+.trae

@@ -1,0 +1,450 @@
+<script setup lang="ts">
+import { ref, computed } from 'vue'
+import { useAppStore } from '@/stores/app'
+import { kanbanStatusConfig } from '@/constants/kanbanConfig'
+import { displayJobSource } from '@/utils/jobPresentation'
+import type { ApplicationStatus, Application } from '@/types'
+import {
+  Plus, MapPin, Calendar, Clock, ChevronRight, X, Filter, List, Loader2, Trash2, ExternalLink, Bell, Check
+} from 'lucide-vue-next'
+
+const store = useAppStore()
+const viewMode = ref<'list' | 'timeline'>('list')
+
+const filterStatus = ref<ApplicationStatus | 'all'>('all')
+const filteredApps = computed(() => {
+  if (filterStatus.value === 'all') return store.applications
+  return store.applications.filter(a => a.currentStatus === filterStatus.value)
+})
+
+const statusOptions = [
+  { value: 'all', label: '全部' },
+  { value: 'pending', label: '待投递' },
+  { value: 'applied', label: '已投递' },
+  { value: 'viewed', label: '已查看' },
+  { value: 'interviewing', label: '面试中' },
+  { value: 'offer', label: 'Offer' },
+  { value: 'rejected', label: '已拒绝' },
+]
+
+const selectedApp = ref<Application | null>(null)
+const showDetail = ref(false)
+const showReminderForm = ref(false)
+const reminder = ref({ title: '跟进 HR', note: '', remindAt: '' })
+const appReminders = computed(() => selectedApp.value
+  ? store.reminders.filter(item => item.applicationId === selectedApp.value!.id)
+  : [])
+
+function openDetail(app: Application) {
+  selectedApp.value = app
+  showDetail.value = true
+}
+
+// 添加投递弹窗
+const showAddForm = ref(false)
+const newApp = ref({
+  company: '',
+  position: '',
+  location: '',
+  salaryRange: '',
+  channel: 'boss',
+})
+
+async function submitAddApp() {
+  if (!newApp.value.company || !newApp.value.position) return
+  await store.addApplication({
+    company: newApp.value.company,
+    position: newApp.value.position,
+    location: newApp.value.location,
+    salaryRange: newApp.value.salaryRange,
+    channel: newApp.value.channel as any,
+    currentStatus: 'pending',
+  })
+  newApp.value = { company: '', position: '', location: '', salaryRange: '', channel: 'boss' }
+  showAddForm.value = false
+}
+
+// 详情弹窗中可切换的状态列表
+const detailStatusOptions: ApplicationStatus[] = [
+  'pending', 'applied', 'viewed', 'interviewing', 'offer', 'rejected',
+]
+
+// 切换投递状态
+async function changeStatus(appId: string, status: ApplicationStatus) {
+  await store.updateApplicationStatus(appId, status)
+  // 同步刷新当前选中项
+  if (selectedApp.value && selectedApp.value.id === appId) {
+    const updated = store.applications.find(a => a.id === appId)
+    if (updated) selectedApp.value = updated
+  }
+}
+
+// 删除投递记录（带确认）
+async function removeApplication(appId: string) {
+  if (!confirm('确定要删除这条投递记录吗？此操作不可撤销。')) return
+  await store.deleteApplication(appId)
+  // 如果删除的是当前详情项，关闭弹窗
+  if (selectedApp.value && selectedApp.value.id === appId) {
+    showDetail.value = false
+    selectedApp.value = null
+  }
+}
+
+async function createReminder() {
+  if (!selectedApp.value || !reminder.value.title.trim() || !reminder.value.remindAt) return
+  await store.addReminder(selectedApp.value.id, {
+    title: reminder.value.title.trim(), note: reminder.value.note.trim() || undefined,
+    remindAt: new Date(reminder.value.remindAt).toISOString(),
+  })
+  showReminderForm.value = false
+  reminder.value = { title: '跟进 HR', note: '', remindAt: '' }
+}
+
+async function completeReminder(id: string) {
+  await store.updateReminder(id, { status: 'completed' })
+}
+
+// 打开职位链接
+function openJobUrl(url?: string) {
+  if (url) window.open(url, '_blank')
+}
+
+const channelLabels: Record<string, string> = {
+  boss: 'BOSS直聘', referral: '内推', lagou: '拉勾', liepin: '猎聘', zhilian: '智联',
+}
+
+// 时间线视图数据
+function displayApplicationSource(app: Application) {
+  return displayJobSource(app.channel) || channelLabels[app.channel] || '\u624b\u52a8\u5f55\u5165'
+}
+
+function displayApplicationSalary(app: Application) {
+  return app.salaryRange?.trim() || '\u85aa\u8d44\u9762\u8bae'
+}
+
+function displayApplicationMeta(app: Application) {
+  return [app.company, app.location, displayApplicationSource(app)].filter(Boolean).join(' · ')
+}
+
+const timelineApps = computed(() => [...store.applications].sort((a, b) => new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime()))
+</script>
+
+<template>
+  <div class="mx-auto max-w-5xl p-6 font-mono">
+    <!-- 标题 -->
+    <div class="mb-6 flex items-center justify-between">
+      <div>
+        <h1 class="text-lg font-bold text-gray-800">投递管理</h1>
+        <p class="mt-1 text-xs text-gray-400">追踪所有求职投递 · {{ store.applicationCount }} 条记录</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <div class="flex rounded-md border border-gray-200">
+          <button class="flex items-center gap-1 px-3 py-1.5 text-xs transition" :class="viewMode === 'list' ? 'bg-personal-700 text-white' : 'text-gray-500 hover:bg-gray-50'" @click="viewMode = 'list'">
+            <List class="h-3 w-3" /> 列表
+          </button>
+          <button class="flex items-center gap-1 px-3 py-1.5 text-xs transition" :class="viewMode === 'timeline' ? 'bg-personal-700 text-white' : 'text-gray-500 hover:bg-gray-50'" @click="viewMode = 'timeline'">
+            <Clock class="h-3 w-3" /> 时间线
+          </button>
+        </div>
+        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" @click="showAddForm = true">
+          <Plus class="h-3 w-3" /> 添加
+        </button>
+      </div>
+    </div>
+
+    <!-- 筛选器 -->
+    <div class="mb-4 flex items-center gap-2 overflow-x-auto scrollbar-thin">
+      <Filter class="h-3 w-3 shrink-0 text-gray-400" />
+      <button
+        v-for="opt in statusOptions"
+        :key="opt.value"
+        class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
+        :class="filterStatus === opt.value ? 'bg-personal-700 text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'"
+        @click="filterStatus = opt.value as any"
+      >
+        {{ opt.label }}
+      </button>
+    </div>
+
+    <!-- 加载状态 -->
+    <div v-if="store.loading.applications" class="flex justify-center py-16">
+      <Loader2 class="h-6 w-6 animate-spin text-personal-500" />
+    </div>
+
+    <template v-else>
+
+    <!-- 列表视图 -->
+    <div v-if="viewMode === 'list'" class="space-y-2">
+      <div
+        v-for="app in filteredApps"
+        :key="app.id"
+        class="grid cursor-pointer gap-3 rounded-lg border border-gray-200 bg-white p-4 transition hover:border-personal-300 hover:shadow-sm lg:grid-cols-12 lg:items-center"
+        @click="openDetail(app)"
+      >
+        <div class="min-w-0 lg:col-span-6">
+          <div class="flex min-w-0 items-center gap-2">
+            <h3 class="truncate text-sm font-semibold text-gray-800">{{ app.position }}</h3>
+            <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="kanbanStatusConfig[app.currentStatus].bgColor + ' ' + kanbanStatusConfig[app.currentStatus].color">
+              {{ kanbanStatusConfig[app.currentStatus].title }}
+            </span>
+          </div>
+          <p class="mt-0.5 truncate text-xs text-gray-400">{{ displayApplicationMeta(app) }}</p>
+        </div>
+
+        <div class="grid min-w-0 grid-cols-3 gap-3 text-xs text-gray-400 lg:col-span-5">
+          <div class="text-right">
+            <p class="text-[10px]">薪资</p>
+            <p class="truncate font-medium text-personal-600">{{ displayApplicationSalary(app) }}</p>
+          </div>
+          <div class="text-right">
+            <p class="text-[10px]">匹配度</p>
+            <p class="font-medium" :class="app.matchScore && app.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ app.matchScore }}%</p>
+          </div>
+          <div class="text-right">
+            <p class="text-[10px]">投递日期</p>
+            <p class="text-gray-600">{{ app.appliedDate }}</p>
+          </div>
+        </div>
+
+        <!-- 删除按钮（阻止冒泡，避免触发详情弹窗） -->
+        <button
+          class="justify-self-end rounded p-1 text-gray-300 transition hover:bg-red-50 hover:text-red-500 lg:col-span-1"
+          title="删除"
+          @click.stop="removeApplication(app.id)"
+        >
+          <Trash2 class="h-4 w-4" />
+        </button>
+
+        <ChevronRight class="hidden h-4 w-4 text-gray-300" />
+      </div>
+
+      <div v-if="filteredApps.length === 0" class="flex flex-col items-center justify-center py-16 text-gray-300">
+        <List class="h-10 w-10" />
+        <p class="mt-2 text-xs">暂无投递记录</p>
+      </div>
+    </div>
+
+    <!-- 时间线视图 -->
+    <div v-else class="relative">
+      <div class="absolute left-4 top-0 h-full w-px bg-gray-200"></div>
+      <div class="space-y-4">
+        <div v-for="app in timelineApps" :key="app.id" class="relative flex gap-4">
+          <div class="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-white" :class="kanbanStatusConfig[app.currentStatus].color.replace('text-', 'bg-')">
+            <span class="text-[10px] font-bold text-white">{{ app.appliedDate.slice(8) }}</span>
+          </div>
+          <div class="flex-1 cursor-pointer rounded-lg border border-gray-200 bg-white p-3 transition hover:border-personal-300 hover:shadow-sm" @click="openDetail(app)">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-sm font-semibold text-gray-800">{{ app.position }} @ {{ app.company }}</h3>
+                <p class="mt-0.5 text-xs text-gray-400">{{ [app.location, displayApplicationSalary(app), displayApplicationSource(app)].filter(Boolean).join(' / ') }}</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="rounded px-2 py-0.5 text-[10px] font-medium" :class="kanbanStatusConfig[app.currentStatus].bgColor + ' ' + kanbanStatusConfig[app.currentStatus].color">
+                  {{ kanbanStatusConfig[app.currentStatus].title }}
+                </span>
+                <!-- 删除按钮（阻止冒泡） -->
+                <button
+                  class="rounded p-1 text-gray-300 transition hover:bg-red-50 hover:text-red-500"
+                  title="删除"
+                  @click.stop="removeApplication(app.id)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <!-- 状态历史 -->
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <span v-for="(hist, i) in app.statusHistory" :key="i" class="flex items-center gap-1 text-[10px] text-gray-400">
+                <Clock class="h-2 w-2" />
+                {{ kanbanStatusConfig[hist.toStatus].title }}
+                <span class="text-gray-300">{{ new Date(hist.changedAt).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) }}</span>
+                <span v-if="i < app.statusHistory.length - 1" class="text-gray-300">→</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    </template>
+
+    <!-- 详情弹窗 -->
+    <teleport to="body">
+      <div v-if="showDetail && selectedApp" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="showDetail = false">
+        <div role="dialog" aria-modal="true" aria-labelledby="application-detail-title" class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
+          <div class="flex items-start justify-between">
+            <div>
+              <h2 id="application-detail-title" class="text-base font-bold text-gray-800">{{ selectedApp.position }}</h2>
+              <p class="mt-0.5 text-xs text-gray-500">{{ selectedApp.company }} · {{ selectedApp.location }}</p>
+            </div>
+            <button class="text-gray-400 hover:text-gray-600" @click="showDetail = false">
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+
+          <div class="mt-4 grid grid-cols-2 gap-2 text-xs">
+            <div class="rounded bg-gray-50 p-2">
+              <p class="text-gray-400">薪资</p>
+              <p class="font-medium text-personal-600">{{ displayApplicationSalary(selectedApp) }}</p>
+            </div>
+            <div class="rounded bg-gray-50 p-2">
+              <p class="text-gray-400">渠道</p>
+              <p class="font-medium text-gray-700">{{ displayApplicationSource(selectedApp) }}</p>
+            </div>
+            <div class="rounded bg-gray-50 p-2">
+              <p class="text-gray-400">投递日期</p>
+              <p class="font-medium text-gray-700">{{ selectedApp.appliedDate }}</p>
+            </div>
+            <div class="rounded bg-gray-50 p-2">
+              <p class="text-gray-400">匹配度</p>
+              <p class="font-medium" :class="selectedApp.matchScore && selectedApp.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ selectedApp.matchScore }}%</p>
+            </div>
+          </div>
+
+          <section class="mt-4 border-t border-gray-100 pt-4">
+            <div class="mb-2 flex items-center justify-between">
+              <p class="text-xs font-medium text-gray-700">Job details</p>
+              <a
+                v-if="selectedApp.jobUrl"
+                :href="selectedApp.jobUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-xs text-personal-700 hover:underline"
+                @click.stop
+              >
+                <ExternalLink class="h-3 w-3" /> Open source page
+              </a>
+            </div>
+            <p v-if="selectedApp.jobDescription" class="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-md bg-gray-50 p-3 text-xs leading-5 text-gray-600">{{ selectedApp.jobDescription }}</p>
+            <p v-else class="rounded-md bg-gray-50 p-3 text-xs text-gray-400">No saved job description</p>
+          </section>
+
+          <div v-if="selectedApp.interviewDate" class="mt-3 flex items-center gap-2 rounded bg-amber-50 p-2 text-xs text-amber-700">
+            <Calendar class="h-3 w-3" /> 面试：{{ new Date(selectedApp.interviewDate).toLocaleString('zh-CN') }}
+          </div>
+
+          <section class="mt-4 border-t border-gray-100 pt-4" aria-labelledby="reminders-title">
+            <div class="mb-2 flex items-center justify-between">
+              <p id="reminders-title" class="text-xs font-medium text-gray-700">跟进提醒</p>
+              <button class="flex items-center gap-1 text-xs text-personal-700 hover:underline" @click="showReminderForm = !showReminderForm"><Bell class="h-3 w-3" /> 新建</button>
+            </div>
+            <form v-if="showReminderForm" class="mb-3 space-y-2 border border-personal-100 bg-personal-50 p-3" @submit.prevent="createReminder">
+              <input v-model="reminder.title" aria-label="提醒标题" class="w-full border border-gray-200 px-2 py-1.5 text-xs" placeholder="提醒标题" />
+              <input v-model="reminder.remindAt" aria-label="提醒时间" type="datetime-local" class="w-full border border-gray-200 px-2 py-1.5 text-xs" />
+              <input v-model="reminder.note" aria-label="提醒备注" class="w-full border border-gray-200 px-2 py-1.5 text-xs" placeholder="备注（可选）" />
+              <button class="bg-personal-700 px-2 py-1 text-xs text-white">保存提醒</button>
+            </form>
+            <p v-if="appReminders.length === 0" class="text-xs text-gray-400">尚无提醒</p>
+            <div v-for="item in appReminders" :key="item.id" class="mb-1 flex items-center justify-between bg-gray-50 px-2 py-1.5 text-xs">
+              <span :class="item.status === 'completed' ? 'text-gray-400 line-through' : 'text-gray-700'">{{ item.title }} · {{ new Date(item.remindAt).toLocaleString('zh-CN') }}</span>
+              <button v-if="item.status === 'pending'" class="text-personal-700 hover:text-personal-900" title="完成提醒" @click="completeReminder(item.id)"><Check class="h-3.5 w-3.5" /></button>
+            </div>
+          </section>
+
+          <!-- 状态变更按钮 -->
+          <div class="mt-4">
+            <p class="mb-2 text-xs font-medium text-gray-700">变更状态</p>
+            <div class="flex flex-wrap gap-1.5" role="group" aria-label="Manual application status">
+              <button
+                v-for="status in detailStatusOptions"
+                :key="status"
+                class="rounded px-2 py-1 text-[10px] font-medium transition"
+                :class="selectedApp.currentStatus === status
+                  ? kanbanStatusConfig[status].bgColor + ' ' + kanbanStatusConfig[status].color + ' ring-1 ring-current'
+                  : 'bg-gray-50 text-gray-500 hover:bg-gray-100'"
+                @click="changeStatus(selectedApp.id, status)"
+              >
+                {{ kanbanStatusConfig[status].title }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 状态历史 -->
+          <div class="mt-4">
+            <p class="mb-2 text-xs font-medium text-gray-700">状态变更历史</p>
+            <div class="space-y-2">
+              <div v-for="(hist, idx) in selectedApp.statusHistory" :key="idx" class="flex gap-2 text-xs">
+                <div class="flex flex-col items-center">
+                  <div class="h-2 w-2 rounded-full bg-personal-500"></div>
+                  <div v-if="idx < selectedApp.statusHistory.length - 1" class="h-4 w-px bg-gray-200"></div>
+                </div>
+                <div>
+                  <span class="font-medium text-gray-700">{{ kanbanStatusConfig[hist.toStatus].title }}</span>
+                  <span class="ml-2 text-gray-400">{{ new Date(hist.changedAt).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</span>
+                  <p v-if="hist.note" class="text-gray-400">{{ hist.note }}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex gap-2">
+            <button
+              class="flex flex-1 items-center justify-center gap-1 rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+              :disabled="!selectedApp.jobUrl"
+              @click="openJobUrl(selectedApp.jobUrl)"
+            >
+              <ExternalLink class="h-3 w-3" /> 查看职位
+            </button>
+            <button
+              class="flex items-center justify-center gap-1 rounded border border-red-200 px-3 py-1.5 text-xs text-red-500 hover:bg-red-50"
+              @click="removeApplication(selectedApp.id)"
+            >
+              <Trash2 class="h-3 w-3" /> 删除
+            </button>
+            <button class="flex-1 rounded bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" @click="showDetail = false">关闭</button>
+          </div>
+        </div>
+      </div>
+    </teleport>
+
+    <!-- 添加投递弹窗 -->
+    <teleport to="body">
+      <div v-if="showAddForm" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="showAddForm = false">
+        <div class="w-full max-w-md rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
+          <div class="flex items-start justify-between">
+            <h2 class="text-base font-bold text-gray-800">添加投递记录</h2>
+            <button class="text-gray-400 hover:text-gray-600" @click="showAddForm = false">
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <div class="mt-4 space-y-3">
+            <div>
+              <label class="mb-1 block text-xs font-medium text-gray-700">公司名称 *</label>
+              <input v-model="newApp.company" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：字节跳动" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-gray-700">职位 *</label>
+              <input v-model="newApp.position" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：高级产品经理" />
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="mb-1 block text-xs font-medium text-gray-700">城市</label>
+                <input v-model="newApp.location" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="北京" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-gray-700">薪资范围</label>
+                <input v-model="newApp.salaryRange" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="25-40K" />
+              </div>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-gray-700">投递渠道</label>
+              <select v-model="newApp.channel" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none">
+                <option value="boss">BOSS直聘</option>
+                <option value="referral">内推</option>
+                <option value="lagou">拉勾</option>
+                <option value="liepin">猎聘</option>
+                <option value="zhilian">智联</option>
+              </select>
+            </div>
+          </div>
+          <div class="mt-5 flex gap-2">
+            <button class="flex-1 rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50" @click="showAddForm = false">取消</button>
+            <button class="flex-1 rounded bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" :disabled="store.loading.submitting || !newApp.company || !newApp.position" :class="{ 'opacity-50 cursor-not-allowed': store.loading.submitting || !newApp.company || !newApp.position }" @click="submitAddApp">
+              <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
+              确认添加
+            </button>
+          </div>
+        </div>
+      </div>
+    </teleport>
+  </div>
+</template>
