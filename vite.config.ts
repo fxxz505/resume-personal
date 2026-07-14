@@ -45,7 +45,7 @@ export default defineConfig({
       manifest: {
         name: 'ResumePro 个人版 - 智能简历优化工作台',
         short_name: 'ResumePro',
-        description: 'AI 简历优化、投递追踪、职位筛选、面试管理、Offer对比 - 全本地存储，无需登录',
+        description: '个人本地简历工作台：AI 优化、职位收藏、投递追踪、面试管理和数据分析，无需登录',
         theme_color: '#2563eb',
         background_color: '#ffffff',
         display: 'standalone',
