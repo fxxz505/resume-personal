@@ -9,7 +9,7 @@ const [modelPage, layout, routes] = await Promise.all([
 const store = await readFile(new URL('../src/stores/app.ts', import.meta.url), 'utf8')
 
 assert.match(modelPage, /v-model="config\.apiKey"/, 'AI settings must include the local API key field')
-assert.match(modelPage, /个人离线版会将密钥保存在当前浏览器本地/, 'AI settings must disclose local key storage')
+assert.match(modelPage, /个人离线版会将模型配置和 API 密钥保存在当前浏览器本地/, 'AI settings must disclose local key storage')
 assert.doesNotMatch(modelPage, /router\.push\('\/api-keys'\)/, 'AI settings must not link to a separate key page')
 
 for (const removedRoute of ['/api-keys', '/skill-gap', '/resume-review', '/translation', '/templates', '/extension-bridge']) {

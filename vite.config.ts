@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
-import Inspector from 'unplugin-vue-dev-locator/vite'
 import traeBadgePlugin from 'vite-plugin-trae-solo-badge'
 import { VitePWA } from 'vite-plugin-pwa'
 
@@ -21,15 +20,8 @@ export default defineConfig({
       },
     },
   },
-  // Keep dev dependency pre-bundling compatible with pdfjs-dist v4 as well.
-  optimizeDeps: {
-    esbuildOptions: {
-      target: 'esnext',
-    },
-  },
   plugins: [
     vue(),
-    Inspector(),
     traeBadgePlugin({
       variant: 'dark',
       position: 'bottom-right',
@@ -41,11 +33,12 @@ export default defineConfig({
     }),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico'],
+      includeAssets: ['favicon.ico', 'resumepro-icon.svg'],
       manifest: {
         name: 'ResumePro 个人版 - 智能简历优化工作台',
         short_name: 'ResumePro',
         description: '个人本地简历工作台：AI 优化、职位收藏、投递追踪、面试管理和数据分析，无需登录',
+        lang: 'zh-CN',
         theme_color: '#2563eb',
         background_color: '#ffffff',
         display: 'standalone',
@@ -54,19 +47,9 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
-            src: 'pwa-192x192.png',
-            sizes: '192x192',
-            type: 'image/png',
-          },
-          {
-            src: 'pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-          },
-          {
-            src: 'pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
+            src: 'resumepro-icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
             purpose: 'any maskable',
           },
         ],
@@ -88,7 +71,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
+        enabled: false,
         type: 'module',
       },
     }),

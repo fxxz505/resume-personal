@@ -249,7 +249,7 @@ export interface ResumeTemplate {
   config: {
     primaryColor: string
     fontFamily: string
-    layout: 'single-column' | 'two-column' | 'sidebar'
+    layout: 'single-column'
     headerStyle: 'centered' | 'left' | 'banner'
     showPhoto: boolean
     showSkillsBar: boolean

@@ -36,6 +36,7 @@ ${styles}
   html, body { margin: 0; background: #fff; }
   body { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .tpl-resume { box-sizing: border-box; width: 210mm; min-height: 297mm; max-width: none !important; margin: 0 !important; box-shadow: none !important; }
+  .tpl-body { display: block !important; }
   .tpl-skill-text { color: #1f2937 !important; }
   .tpl-skill-row { break-inside: avoid; page-break-inside: avoid; }
   @media print { .tpl-resume { box-shadow: none !important; } }

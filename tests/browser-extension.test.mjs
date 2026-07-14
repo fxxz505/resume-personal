@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
 
 const extensionRoot = new URL('../extension/', import.meta.url)
-const [manifest, popup, capture, bridge, pageListener, dataPage, api, integration, favoritesPage, trackingPage] = await Promise.all([
+const [manifest, popupHtml, popup, popupCss, capture, bridge, pageListener, dataPage, api, integration, favoritesPage, trackingPage] = await Promise.all([
   readFile(new URL('manifest.json', extensionRoot), 'utf8'),
+  readFile(new URL('popup/popup.html', extensionRoot), 'utf8'),
   readFile(new URL('popup/popup.js', extensionRoot), 'utf8'),
+  readFile(new URL('popup/popup.css', extensionRoot), 'utf8'),
   readFile(new URL('content/job-reader.js', extensionRoot), 'utf8'),
   readFile(new URL('content/workbench-bridge.js', extensionRoot), 'utf8'),
   readFile(new URL('../src/composables/useExtensionIntegration.ts', import.meta.url), 'utf8'),
@@ -20,6 +22,26 @@ assert.match(manifest, /"activeTab"/, 'extension may access only the active user
 assert.match(manifest, /"scripting"/, 'extension needs temporary user-triggered script injection')
 assert.doesNotMatch(manifest, /"cookies"|"webRequest"|"downloads"|"notifications"/, 'extension must not request invasive permissions')
 assert.match(popup, /userConfirmedAt/, 'popup must include an explicit confirmation timestamp before saving')
+assert.match(popupHtml, /id="global-status"[^>]*role="status"[^>]*aria-live="polite"/, 'popup must expose an accessible global action status')
+assert.ok(popupHtml.indexOf('id="global-status"') < popupHtml.indexOf('id="pairing-panel"'), 'global status must remain visible while the pairing panel is active')
+assert.doesNotMatch(popupHtml, /id="global-status"[^>]*\shidden(?:[\s>])/, 'global status must reserve its layout space before the first action')
+assert.match(popup, /querySelector\('#global-status'\)/, 'popup actions must write to the always-visible global status')
+assert.doesNotMatch(popup, /status\.hidden\s*=/, 'status updates must not add or remove layout space')
+assert.match(popup, /function setButtonBusy\(/, 'popup must provide a consistent busy state for action buttons')
+assert.match(popup, /button\.disabled\s*=\s*busy/, 'busy actions must disable their trigger button')
+assert.match(popup, /button\.setAttribute\('aria-busy', String\(busy\)\)/, 'busy actions must expose progress without replacing the button label')
+assert.doesNotMatch(popup, /button\.textContent\s*=/, 'busy actions must keep button labels and dimensions stable')
+assert.match(popup, /function runAction\(/, 'popup async actions must share a visible error boundary')
+assert.match(popup, /refreshView\(\)\.catch\(/, 'popup initialization failures must be surfaced to the user')
+assert.match(popup, /配对码已保存，可以读取当前职位页面。/, 'saving a valid pairing code must show a success message')
+assert.match(popup, /待发送队列已清空。/, 'clearing the offline queue must show a completion message')
+assert.match(popup, /jobForm\.addEventListener\('submit', \(event\) => \{\s*event\.preventDefault\(\)/, 'form submission must be cancelled synchronously before the async action starts')
+assert.match(popupCss, /\.status\s*\{[^}]*border:/s, 'popup status must be rendered as a visible feedback card')
+assert.match(popupCss, /\.status\s*\{[^}]*min-height:/s, 'popup status must reserve a stable height to prevent layout flashing')
+assert.match(popupCss, /body\s*\{[^}]*height:\s*560px/s, 'popup must keep a fixed viewport height while panels change')
+assert.match(popupCss, /main\s*\{[^}]*overflow-y:\s*auto/s, 'long popup content must scroll inside the fixed viewport')
+assert.match(popupCss, /button:disabled/, 'popup must style disabled action buttons')
+assert.doesNotMatch(popupCss, /button:disabled\s*\{[^}]*opacity:/s, 'disabled buttons must not flash by changing opacity')
 assert.match(popup, /chrome\.storage\.local/, 'popup must persist pairing and offline queue locally')
 assert.match(popup, /DRAFT_KEY/, 'popup must define a dedicated local draft key')
 assert.match(popup, /saveDraft\(/, 'captured and edited fields must be saved locally')

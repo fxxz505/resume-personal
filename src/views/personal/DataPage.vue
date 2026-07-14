@@ -3,6 +3,8 @@ import { computed, ref } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { Database, Download, Upload, Shield, Loader2, AlertTriangle, Puzzle, Copy, RefreshCw } from 'lucide-vue-next'
 import { generateExtensionPairingCode, revokeExtensionPairing } from '@/utils/extensionIntegration'
+import { buildStorageBreakdown } from '@/utils/localDataMaintenance'
+import { removeItem, STORAGE_KEYS } from '@/api/localDb'
 
 const store = useAppStore()
 const importing = ref(false)
@@ -11,14 +13,15 @@ const includeSecrets = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const maskedResumeId = ref('')
 const extensionPairing = ref<{ code: string; expiresAt: string } | null>(null)
-const storageWarning = computed(() => storageStats.value.totalSize > 3.5 * 1024 * 1024)
+const storageWarning = computed(() => storageStats.value.totalBytes > 3.5 * 1024 * 1024)
+const categoryLabels = { resume: '简历正文', version: '版本与备份', ai: 'AI 对话与记录', job: '求职记录', document: '检查与模板', settings: '设置与密钥', other: '其他' }
 
 const storageStats = computed(() => {
-  let totalSize = 0
+  const values: Record<string, string> = {}
   let recordCount = 0
   Object.entries(localStorage).forEach(([key, value]) => {
     if (!key.startsWith('resumepro_')) return
-    totalSize += new Blob([value]).size
+    values[key] = value
     try {
       const parsed = JSON.parse(value)
       recordCount += Array.isArray(parsed) ? parsed.length : 1
@@ -26,8 +29,28 @@ const storageStats = computed(() => {
       recordCount += 1
     }
   })
-  return { totalSize, recordCount }
+  return { ...buildStorageBreakdown(values), recordCount }
 })
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+function cleanupAiHistory() {
+  if (!confirm('确定清理本地 AI 对话和 AI 操作记录吗？此操作不会删除简历。')) return
+  removeItem(STORAGE_KEYS.chatHistory)
+  removeItem(STORAGE_KEYS.aiAudit)
+  store.clearChatMessages()
+}
+
+function cleanupOldVersions() {
+  if (!confirm('确定清理所有简历版本、自动备份和最近撤销记录吗？正式简历不会被删除。')) return
+  removeItem(STORAGE_KEYS.resumeVersions)
+  removeItem(STORAGE_KEYS.autoBackups)
+  removeItem(STORAGE_KEYS.suggestionUndo)
+  window.location.reload()
+}
 
 async function exportBackup() {
   await store.exportAllData(includeSecrets.value)
@@ -92,10 +115,12 @@ function revokePairing() {
       <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <div class="rounded bg-gray-50 p-3"><p class="text-lg font-bold text-gray-800">{{ store.resumeCount }}</p><p class="text-[10px] text-gray-500">简历</p></div>
         <div class="rounded bg-gray-50 p-3"><p class="text-lg font-bold text-gray-800">{{ store.applicationCount }}</p><p class="text-[10px] text-gray-500">投递记录</p></div>
-        <div class="rounded bg-gray-50 p-3"><p class="text-lg font-bold text-gray-800">{{ (storageStats.totalSize / 1024).toFixed(1) }} KB</p><p class="text-[10px] text-gray-500">本地数据占用</p></div>
+        <div class="rounded bg-gray-50 p-3"><p class="text-lg font-bold text-gray-800">{{ (storageStats.totalBytes / 1024).toFixed(1) }} KB</p><p class="text-[10px] text-gray-500">本地数据占用</p></div>
       </div>
       <p class="mt-3 text-[10px] text-gray-400">当前共保存约 {{ storageStats.recordCount }} 条本地记录。</p>
+      <div class="mt-3 border-t border-gray-100 pt-3"><p class="text-[10px] font-semibold text-gray-600">存储分类</p><div class="mt-2 grid gap-2 sm:grid-cols-3"><div v-for="(bytes, category) in storageStats.categories" :key="category" class="flex items-center justify-between rounded bg-gray-50 px-2.5 py-2 text-[10px]"><span class="text-gray-500">{{ categoryLabels[category] }}</span><span class="font-medium text-gray-700">{{ formatBytes(bytes) }}</span></div></div></div>
       <p v-if="storageWarning" class="mt-2 flex items-center gap-1 text-[10px] text-orange-700"><AlertTriangle class="h-3 w-3" /> 本地存储接近浏览器限制，建议立即导出备份并清理不需要的版本。</p>
+      <div class="mt-3 flex flex-wrap gap-2"><button class="rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50" @click="cleanupAiHistory">清理 AI 对话</button><button class="rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50" @click="cleanupOldVersions">清理旧版本</button></div>
     </section>
 
     <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4">

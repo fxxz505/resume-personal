@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { api, ApiError } from '@/api'
+import { api, ApiError, isModelConfigComplete } from '@/api'
 import type {
   Resume, AnalysisResult, Application, JobListing,
   ModelConfig, ApiKey, ApplicationStatus, CoverLetter,
@@ -10,6 +10,12 @@ import type {
 } from '@/types'
 import { useToast } from '@/composables/useToast'
 import { initSampleData, getItem, setItem, STORAGE_KEYS } from '@/api/localDb'
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  timestamp: string
+}
 
 export const useAppStore = defineStore('app', () => {
   const toast = useToast()
@@ -41,11 +47,6 @@ export const useAppStore = defineStore('app', () => {
   const analyticsInsight = ref<AnalyticsInsight | null>(null)
 
   // 对话消息状态
-  interface ChatMessage {
-    role: 'user' | 'assistant' | 'system'
-    content: string
-    timestamp: string
-  }
   const chatMessages = ref<ChatMessage[]>([])
   const chatLoading = ref(false)
   const chatConversationId = ref<string | null>(null)
@@ -88,6 +89,7 @@ export const useAppStore = defineStore('app', () => {
   const offerCount = computed(() =>
     applications.value.filter((a) => a.currentStatus === 'offer').length,
   )
+  const isModelConfigured = computed(() => isModelConfigComplete(modelConfig.value))
 
   const applicationsByStatus = computed(() => {
     const groups: Record<string, Application[]> = {}
@@ -107,6 +109,9 @@ export const useAppStore = defineStore('app', () => {
     try {
       const res = await api.resumes.list()
       resumes.value = res.data
+      const currentResumeId = getItem(STORAGE_KEYS.currentResumeId, '')
+      currentResume.value = resumes.value.find(resume => resume.id === currentResumeId) || resumes.value[0] || null
+      if (currentResume.value) setItem(STORAGE_KEYS.currentResumeId, currentResume.value.id)
     } catch (e) {
       error.value = (e as ApiError).message
       toast.error('加载简历列表失败')
@@ -128,6 +133,7 @@ export const useAppStore = defineStore('app', () => {
 
   function setCurrentResume(resume: Resume) {
     currentResume.value = resume
+    setItem(STORAGE_KEYS.currentResumeId, resume.id)
   }
 
   async function uploadResume(file: File) {
@@ -196,6 +202,10 @@ export const useAppStore = defineStore('app', () => {
     try {
       await api.resumes.delete(id)
       resumes.value = resumes.value.filter((r) => r.id !== id)
+      if (currentResume.value?.id === id) {
+        currentResume.value = resumes.value[0] || null
+        setItem(STORAGE_KEYS.currentResumeId, currentResume.value?.id || '')
+      }
       toast.success('简历已删除')
     } catch (e) {
       toast.error('删除失败')
@@ -318,10 +328,10 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function expandSection(section: string, content: string) {
+  async function expandSection(section: string, content: string, instruction?: string) {
     try {
       if (!currentResume.value) throw new ApiError(1004, '请先选择一份简历')
-      const res = await api.ai.expandSection(currentResume.value.id, section, content)
+      const res = await api.ai.expandSection(currentResume.value.id, section, content, instruction)
       toast.success('扩写完成')
       return res.data.expanded
     } catch (e) {
@@ -690,6 +700,18 @@ export const useAppStore = defineStore('app', () => {
     return { data, preview: preview.data }
   }
 
+  async function compressSection(section: string, content: string, instruction?: string) {
+    try {
+      if (!currentResume.value) throw new ApiError(1004, '请先选择一份简历')
+      const res = await api.ai.compressSection(currentResume.value.id, section, content, instruction)
+      toast.success('精简完成')
+      return res.data.compressed
+    } catch (e) {
+      toast.error('精简失败')
+      throw e
+    }
+  }
+
   async function importAllData(file: File, includeSecrets = false) {
     try {
       const { data } = await previewImport(file)
@@ -928,9 +950,7 @@ export const useAppStore = defineStore('app', () => {
   async function updateModelConfig(config: Partial<ModelConfig>) {
     try {
       await api.modelConfig.update(config)
-      if (modelConfig.value) {
-        modelConfig.value = { ...modelConfig.value, ...config }
-      }
+      modelConfig.value = { ...(modelConfig.value || {}), ...config } as ModelConfig
       toast.success('模型配置已保存')
     } catch (e) {
       toast.error('保存配置失败')
@@ -996,23 +1016,25 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  function cancelChatResponse() {
+    chatAbortController?.abort()
+  }
+
+  function loadChatHistory() {
+    const history = getItem<Array<{ role: 'user' | 'assistant'; content: string }>>(STORAGE_KEYS.chatHistory, [])
+    const baseTime = Date.now() - history.length * 1000
+    chatMessages.value = history.map((message, index) => ({
+      role: message.role,
+      content: message.content,
+      timestamp: new Date(baseTime + index * 1000).toISOString(),
+    }))
+  }
+
   function clearChatMessages() {
     chatAbortController?.abort()
     chatMessages.value = []
     chatConversationId.value = null
-    setItem('resumepro_chat_history', [])
-  }
-
-  async function protectModelSecret(apiKey: string, passphrase: string) {
-    const res = await api.modelConfig.protectModelSecret(apiKey, passphrase)
-    if (modelConfig.value) modelConfig.value = { ...modelConfig.value, apiKey }
-    return res.data
-  }
-
-  async function unlockModelSecrets(passphrase: string) {
-    const res = await api.modelConfig.unlockModelSecrets(passphrase)
-    await fetchModelConfig()
-    return res.data
+    setItem(STORAGE_KEYS.chatHistory, [])
   }
 
   // --- 一键生成简历 ---
@@ -1138,6 +1160,7 @@ export const useAppStore = defineStore('app', () => {
     initSampleData()
     userInfo.value = { id: 'local', name: '本地用户', edition: 'personal' }
     restoreLastSuggestionUndo()
+    loadChatHistory()
     void api.data.createAutoBackup().catch(() => {})
 
     // 并行加载个人版数据（个别接口失败不影响整体）
@@ -1172,14 +1195,14 @@ export const useAppStore = defineStore('app', () => {
     modelConfig, apiKeys, dashboardData, analyticsInsight, loading, error,
     userInfo,
     // computed
-    resumeCount, applicationCount, interviewingCount, offerCount,
+    resumeCount, applicationCount, interviewingCount, offerCount, isModelConfigured,
     applicationsByStatus,
     // resume actions
     fetchResumes, fetchResumeById, setCurrentResume,
     uploadResume, createResume, createQuickResume, updateResume, deleteResume, exportResume,
     // ai actions
     startAnalysis, applySuggestion, undoLastSuggestion, restoreLastSuggestionUndo, ignoreSuggestion, applyAllSuggestions,
-    rewriteSection, expandSection, expandQuickProject,
+    rewriteSection, expandSection, compressSection, expandQuickProject,
     // tracking actions
     fetchApplications, addApplication, updateApplicationStatus, deleteApplication,
     fetchReminders, fetchDueReminders, addReminder, updateReminder,
@@ -1203,9 +1226,9 @@ export const useAppStore = defineStore('app', () => {
     // interview review actions
     fetchInterviewReviews, createInterviewReview, updateInterviewReview, deleteInterviewReview, analyzeInterviewReview,
     // model config actions
-    fetchModelConfig, updateModelConfig, protectModelSecret, unlockModelSecrets, testModelConnection, fetchModels,
+    fetchModelConfig, updateModelConfig, testModelConnection, fetchModels,
     // 对话式 AI
-    chatMessages, chatLoading, chatConversationId, sendChatMessage, clearChatMessages,
+    chatMessages, chatLoading, chatConversationId, sendChatMessage, cancelChatResponse, loadChatHistory, clearChatMessages,
     // AI 生成 / PDF
     generateResume, uploadPdfResume, exportResumePdf,
     // model config state

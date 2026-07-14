@@ -9,6 +9,7 @@
   <body>
     <main>
       <header><strong>ResumePro</strong><span>职位保存助手</span></header>
+      <div id="global-status" class="status info" role="status" aria-live="polite">等待操作</div>
       <section id="pairing-panel">
         <h1>连接本地工作台</h1>
         <p>先在 ResumePro 的“数据管理”生成一次性配对码。</p>
@@ -17,7 +18,6 @@
       </section>
       <section id="job-panel" hidden>
         <div class="title-row"><div><h1>保存当前职位</h1><p id="capture-meta">只读取当前页面可见文本</p></div><button id="change-pairing" class="text">更换</button></div>
-        <div id="status" role="status"></div>
         <button id="capture" class="secondary">读取当前职位页面</button>
         <form id="job-form" hidden>
           <label>公司名称 <b>*</b><input name="company" required maxlength="120"></label>

@@ -8,7 +8,13 @@ const pairingPanel = document.querySelector('#pairing-panel')
 const jobPanel = document.querySelector('#job-panel')
 const pairingCode = document.querySelector('#pairing-code')
 const jobForm = document.querySelector('#job-form')
-const status = document.querySelector('#status')
+const status = document.querySelector('#global-status')
+const savePairingButton = document.querySelector('#save-pairing')
+const changePairingButton = document.querySelector('#change-pairing')
+const captureButton = document.querySelector('#capture')
+const submitButton = document.querySelector('#submit')
+const retryQueueButton = document.querySelector('#retry-queue')
+const clearQueueButton = document.querySelector('#clear-queue')
 
 function normalizeJobUrl(value) {
   try {
@@ -22,9 +28,26 @@ function normalizeJobUrl(value) {
   } catch { return value.trim() }
 }
 
-function setStatus(message, type = '') {
-  status.textContent = message
-  status.className = type
+function setStatus(message, type = 'info') {
+  status.textContent = message || '等待操作'
+  status.className = `status ${type}`
+}
+
+function setButtonBusy(button, busy) {
+  if (!button) return
+  button.disabled = busy
+  button.setAttribute('aria-busy', String(busy))
+}
+
+function runAction(action, options = {}) {
+  const { button } = options
+  setButtonBusy(button, true)
+  return Promise.resolve()
+    .then(action)
+    .catch((error) => {
+      setStatus(error instanceof Error ? error.message : '操作失败，请重试。', 'error')
+    })
+    .finally(() => setButtonBusy(button, false))
 }
 
 function idempotencyKey() {
@@ -225,16 +248,43 @@ async function retryQueue() {
   setStatus(remaining.length ? '仍有记录未发送，请确认工作台已打开。' : '待发送记录已处理。', remaining.length ? 'error' : 'success')
 }
 
-document.querySelector('#save-pairing').addEventListener('click', async () => {
+savePairingButton.addEventListener('click', () => runAction(async () => {
   const code = pairingCode.value.trim().toUpperCase()
-  if (!/^[A-Z0-9]{8}$/.test(code)) return setStatus('请输入 8 位字母或数字配对码。', 'error')
+  if (!/^[A-Z0-9]{8}$/.test(code)) {
+    setStatus('请输入 8 位字母或数字配对码。', 'error')
+    return
+  }
   await chrome.storage.local.set({ resumeproPairingCode: code })
   await refreshView()
+  setStatus('配对码已保存，可以读取当前职位页面。', 'success')
+}, { button: savePairingButton }))
+
+changePairingButton.addEventListener('click', () => runAction(async () => {
+  await chrome.storage.local.remove('resumeproPairingCode')
+  pairingCode.value = ''
+  await refreshView()
+  setStatus('已清除原配对码，请输入新的配对码。', 'info')
+}, { button: changePairingButton }))
+
+captureButton.addEventListener('click', () => runAction(captureCurrentTab, {
+  button: captureButton,
+}))
+
+retryQueueButton.addEventListener('click', () => runAction(retryQueue, {
+  button: retryQueueButton,
+}))
+
+clearQueueButton.addEventListener('click', () => runAction(async () => {
+  await chrome.storage.local.set({ [QUEUE_KEY]: [] })
+  await refreshQueue()
+  setStatus('待发送队列已清空。', 'success')
+}, { button: clearQueueButton }))
+
+jobForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  return runAction(() => submitForm(event), {
+    button: submitButton,
+  })
 })
-document.querySelector('#change-pairing').addEventListener('click', async () => { await chrome.storage.local.remove('resumeproPairingCode'); await refreshView() })
-document.querySelector('#capture').addEventListener('click', () => captureCurrentTab().catch(error => setStatus(error.message, 'error')))
-document.querySelector('#retry-queue').addEventListener('click', retryQueue)
-document.querySelector('#clear-queue').addEventListener('click', async () => { await chrome.storage.local.set({ [QUEUE_KEY]: [] }); await refreshQueue() })
-jobForm.addEventListener('submit', submitForm)
 jobForm.addEventListener('input', () => { void saveDraft() })
-refreshView()
+refreshView().catch((error) => setStatus(error instanceof Error ? error.message : '插件初始化失败，请重新打开。', 'error'))

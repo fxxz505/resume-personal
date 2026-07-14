@@ -2,9 +2,10 @@
 import { buildModelEndpoints, extractModelIds } from '../src/utils/modelDiscovery.ts'
 import { buildAnalyticsContext } from '../src/utils/analyticsContext.ts'
 import { chooseWinner, getVariantMetrics } from '../src/utils/abTestMetrics.ts'
-import { renderMarkdown } from '../src/utils/markdown.ts'
+import { renderMarkdown, stripModelReasoning } from '../src/utils/markdown.ts'
 import { normalizeSuggestionSection, getSuggestionTargetLabel } from '../src/utils/suggestionTarget.ts'
 import { retainRecentBackups } from '../src/utils/autoBackup.ts'
+import { hasExcessiveContentLoss } from '../src/utils/aiContentRetention.ts'
 import { readFile } from 'node:fs/promises'
 
 assert.equal(normalizeSuggestionSection('技能'), 'skills.technical')
@@ -13,6 +14,8 @@ assert.equal(normalizeSuggestionSection('项目经历 2'), 'projects[1].descript
 assert.equal(normalizeSuggestionSection('工作经历'), 'experience[0].bullets')
 assert.equal(normalizeSuggestionSection('基本信息'), null)
 assert.equal(getSuggestionTargetLabel('skills.technical'), '技术技能')
+assert.equal(hasExcessiveContentLoss('负责前端架构开发、API 对接、商品管理、订单处理、权限认证、MySQL 优化与小程序开发。', '负责前端架构与订单开发。'), true, 'AI polishing must reject drafts that omit too much source content')
+assert.equal(hasExcessiveContentLoss('负责项目开发与 API 对接。', '负责项目开发与 API 对接，优化表达。'), false, 'short fields may be polished without a strict length gate')
 assert.deepEqual(
   retainRecentBackups([
     { createdAt: '2026-07-01T00:00:00.000Z' },
@@ -67,6 +70,16 @@ assert.match(fencedMarkdown, /<pre><code class="language-json">/, 'chat Markdown
 assert.match(fencedMarkdown, /<h4>方式 C：其他工具<\/h4>/, 'chat Markdown must render level-four headings after a code block')
 assert.doesNotMatch(fencedMarkdown, /```|#### 方式 C/, 'chat Markdown must not leak Markdown markers into rendered output')
 
+const mixedListMarkdown = renderMarkdown('常见准备事项：\n1、整理项目成果\n2．准备自我介绍\n• 复习岗位技能\n* 预留提问时间')
+assert.match(mixedListMarkdown, /<ol><li>整理项目成果<\/li><li>准备自我介绍<\/li><\/ol>/, 'chat Markdown must render Chinese ordered-list punctuation')
+assert.match(mixedListMarkdown, /<ul><li>复习岗位技能<\/li><li>预留提问时间<\/li><\/ul>/, 'chat Markdown must render common bullet-list markers')
+
+const visibleReply = stripModelReasoning('<think>Need to reason privately about the request.</think>\n\n## 可展示答复\n\n- 已使用当前模型。')
+assert.doesNotMatch(visibleReply, /think|reason privately/i, 'model reasoning blocks must never reach the UI')
+assert.match(renderMarkdown(visibleReply), /<h2>可展示答复<\/h2>/, 'the visible answer after a reasoning block must still render as Markdown')
+assert.equal(stripModelReasoning('<think>private chain of thought</think>').trim(), '', 'reasoning-only model output must not be displayed')
+assert.equal(stripModelReasoning('<think>internal notes</think>\n负责前端架构与 API 对接。'), '负责前端架构与 API 对接。', 'field-level AI drafts must not retain provider reasoning')
+
 const layout = await readFile(new URL('../src/views/personal/PersonalLayout.vue', import.meta.url), 'utf8')
 const routes = await readFile(new URL('../src/router/index.ts', import.meta.url), 'utf8')
 const customizationPage = await readFile(new URL('../src/views/personal/CustomizationPage.vue', import.meta.url), 'utf8')
@@ -115,7 +128,7 @@ assert.match(applySuggestionApi, /section === 'basicInfo\.email'/, 'contact sugg
 assert.match(aiApi, /normalizeSuggestionSection/, 'AI suggestions must normalize model-generated field labels')
 assert.doesNotMatch(applySuggestionApi, /该建议需要在编辑区手动确认后应用/, 'a confirmed suggestion must not fail with the obsolete manual-confirmation error')
 assert.match(workspacePage, /const updated = await store\.applySuggestion\(suggestionId, editedValue\)/, 'workspace must receive the updated resume after applying the reviewed field value')
-assert.match(workspacePage, /editContent\.value = mergeContent\(updated\.content\)/, 'workspace edit and preview content must refresh immediately after applying a suggestion')
+assert.match(workspacePage, /acceptPersistedResume\(updated\)/, 'workspace edit and preview content must refresh immediately after applying a suggestion')
 assert.match(appStore, /api\.versions\.create\(currentResume\.value\.id/, 'applying a suggestion must create a version snapshot first')
 assert.match(appStore, /async function undoLastSuggestion\(/, 'app store must support undoing the last applied suggestion')
 assert.match(workspacePage, /openSuggestionPreview/, 'workspace must show a suggestion preview before applying it')
@@ -147,9 +160,10 @@ assert.match(dataPage, /includeSecrets/, 'backups must exclude model secrets by 
 assert.match(autoBackupApi, /retainRecentBackups/, 'automatic backups must trim old full snapshots before saving')
 assert.match(autoBackupApi, /isStorageQuotaError/, 'automatic backups must recover from browser storage quota errors')
 assert.match(autoBackupApi, /removeItem\(STORAGE_KEYS\.autoBackups\)/, 'a full storage quota must clear optional backups, not primary data')
-assert.match(modelPage, /unlockModelSecrets/, 'model settings must allow a user to unlock encrypted local secrets')
-assert.match(chatPage, /renderMarkdown\(msg\.content\)/, 'AI chat must render Markdown responses')
-assert.match(chatPage, /v-html="renderMarkdown\(msg\.content\)"/, 'AI chat assistant replies must use the safe Markdown renderer')
+assert.match(modelPage, /刷新页面会自动恢复/, 'saved model settings must remain available after a refresh')
+assert.match(chatPage, /renderAssistantMessage\(msg\.content\)/, 'AI chat must render Markdown responses')
+assert.match(chatPage, /v-html="renderAssistantMessage\(msg\.content\)"/, 'AI chat assistant replies must use the safe Markdown renderer')
+assert.match(chatPage, /renderMarkdown\(stripModelReasoning\(content\)\)/, 'AI chat must remove reasoning blocks before rendering replies')
 assert.match(aiApi, /await callLLM\(/, 'local personal edition chat must call the configured model directly')
 assert.doesNotMatch(aiApi, /\brequest(?:<[^>]+>)?\(/, 'personal edition APIs must not send requests to an authenticated application backend')
 assert.doesNotMatch(authApi, /\/auth\//, 'personal edition auth compatibility methods must not call backend login endpoints')
@@ -177,6 +191,27 @@ assert.match(workspacePage, /openFieldOptimization/, 'resume editing must expose
 assert.match(workspacePage, /fieldOptimizationDraft/, 'field AI optimization must keep a reviewable before-and-after draft')
 assert.match(workspacePage, /confirmFieldOptimization/, 'field AI optimization must require explicit confirmation before applying')
 assert.match(workspacePage, /AI 选择当前字段/, 'the workspace assistant must clearly explain its selected edit target')
+assert.match(workspacePage, /assistantAction/, 'workspace assistant must let users select a concrete AI action before generating')
+assert.match(workspacePage, /runAssistantAction/, 'workspace assistant actions must consistently open the field review flow')
+assert.match(workspacePage, /优化表达|精简内容|补全信息|匹配岗位/, 'workspace assistant must expose practical guided actions instead of a single ambiguous command')
+assert.match(workspacePage, /AI 操作/, 'workspace assistant must clearly name the selected action in its compact form')
+assert.match(workspacePage, /Ctrl \+ Enter/, 'workspace assistant must document the keyboard shortcut for custom instructions')
+assert.match(workspacePage, /AI 操作|生成草稿/, 'workspace assistant must keep the primary action visible in its compact form')
+assert.doesNotMatch(workspacePage, /grid grid-cols-4 gap-2 text-center/, 'workspace assistant must not duplicate dashboard statistics in its compact panel')
+assert.match(aiApi, /stripModelReasoning\(text\)/, 'all provider text must remove reasoning blocks before any AI workflow consumes it')
+assert.match(workspacePage, /assistantPromptTemplates/, 'workspace assistant must provide reusable prompt templates')
+assert.match(workspacePage, /applyAssistantPrompt/, 'prompt templates must populate the user instruction before generation')
+assert.match(aiApi, /分点列出/, 'field rewriting prompts must require readable bullet-point output')
+assert.match(aiApi, /美化简历/, 'field prompts must prioritize polishing the resume presentation')
+assert.match(workspacePage, /splitResumePoints/, 'resume preview must render line-separated content as distinct points')
+assert.match(workspacePage, /美化简历/, 'the default assistant action must communicate the resume-polishing outcome')
+assert.match(workspacePage, /formatAiDraft/, 'project and experience AI drafts must be normalized into readable points')
+assert.match(workspacePage, /结果与原文没有实质变化/, 'the assistant must reject no-op AI drafts instead of pretending to optimize')
+assert.match(workspacePage, /hasExcessiveContentLoss/, 'workspace must block polished drafts that drop too much source content')
+assert.match(aiApi, /必须覆盖原文中的全部职责、技术、业务模块和成果/, 'AI rewrite prompts must retain all original resume facts')
+assert.match(aiApi, /技术\/方法.*实现功能.*个人贡献/, 'project rewriting must produce implementation-level resume details')
+assert.match(workspacePage, /buildAssistantContext/, 'workspace must pass known project technologies and results into AI rewriting')
+assert.match(workspacePage, /技术栈：/, 'project AI context must include the resume technical stack')
 const resumeUpload = aiApi.slice(aiApi.indexOf('async upload(file: File)'), aiApi.indexOf('/** \u521b\u5efa\u7b80\u5386'))
 assert.doesNotMatch(resumeUpload, /file\.text\(\)/, 'PDF upload must never interpret binary data as text')
 assert.match(resumeUpload, /extractedText\.startsWith\('%PDF-'\)/, 'PDF header text must be rejected instead of being saved as a name')

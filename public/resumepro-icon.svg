@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">ResumePro</title>
+  <desc id="description">ResumePro personal resume workspace icon</desc>
+  <rect width="512" height="512" rx="104" fill="#0f766e"/>
+  <rect x="126" y="80" width="260" height="352" rx="30" fill="#ffffff"/>
+  <rect x="174" y="144" width="164" height="24" rx="12" fill="#0f766e"/>
+  <rect x="174" y="208" width="164" height="16" rx="8" fill="#99f6e4"/>
+  <rect x="174" y="252" width="128" height="16" rx="8" fill="#99f6e4"/>
+  <rect x="174" y="296" width="164" height="16" rx="8" fill="#99f6e4"/>
+  <path d="M190 361h132" stroke="#0f766e" stroke-width="22" stroke-linecap="round"/>
+</svg>

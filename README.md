@@ -40,8 +40,7 @@ npm run dev
 ### 生产构建
 
 ```powershell
-npm run check
-npm run build
+npm run verify
 npm run preview
 ```
 
@@ -52,18 +51,17 @@ npm run preview
 | 命令 | 用途 |
 | --- | --- |
 | `npm run dev` | 启动本地开发服务器 |
+| `npm run test` | 运行全部前端 Node 回归测试 |
 | `npm run check` | 执行 Vue 与 TypeScript 类型检查 |
 | `npm run build` | 类型检查并生成生产构建 |
 | `npm run preview` | 预览生产构建 |
-| `npm run lint` | 运行 ESLint；当前仓库尚需补充 ESLint 配置 |
+| `npm run lint` | 运行 ESLint |
+| `npm run verify` | 依次执行测试、类型检查、Lint 和生产构建 |
 
 运行现有前端回归测试：
 
 ```powershell
-Get-ChildItem tests\*.test.mjs | Sort-Object Name | ForEach-Object {
-  node $_.FullName
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
+npm run test
 ```
 
 兼容后端不是个人版前端的启动依赖。如需验证后端：
@@ -112,15 +110,16 @@ mvn test
 - 不自动同步招聘平台状态；状态由用户在投递管理中维护。
 - PDF 版面结构复杂时仍可能出现漏项，导入结果必须人工复核。
 - 浏览器存储容量有限，大量版本或长对话可能需要定期清理。
+- 工作台会把未保存修改暂存在 `localStorage`，并提供撤销、重做和刷新恢复。
 - 模型提供商必须允许浏览器跨域请求，否则需使用自己控制的兼容代理。
-- ECharts 5 当前存在依赖审计中的中危公告，升级到 ECharts 6 需要单独兼容性验证。
+- 图表已升级到 ECharts 6 / Vue-ECharts 8，并通过类型检查和生产构建验证。
 
 ## 安全提示
 
 - 不要将真实 API Key 写入源码、Markdown、Issue、提交信息或截图。
 - 不要提交 `backend/data/`、`.env`、备份 JSON、运行日志或本地规划目录。
 - 如果密钥曾经进入 Git 历史或公开渠道，应立即在模型提供商处撤销并重新生成。
-- AI 输出是建议，不应直接当作真实经历；任何新增数字、奖项和成果都必须人工确认。
+- AI 输出是建议，不应直接当作真实经历；工作台会标记新增数字、技术和奖项，必须人工确认后才能应用。
 
 ## 仓库
 

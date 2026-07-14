@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import {
   FileText, Plus, Sparkles, Save, Wand2, Code2, Eye, Download, Upload,
-  Check, X, Lightbulb, Zap, Clock, Loader2, Trash2, Undo2, GitCompare, Copy
+  Check, X, Lightbulb, Clock, Loader2, Trash2, Undo2, Redo2, GitCompare, Copy, AlertTriangle
 } from 'lucide-vue-next'
 import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent } from '@/types'
-import { api } from '@/api'
+import { api, extractTextWithOcr, reparseResumeText } from '@/api'
 import { downloadResumePdf, printPreviewAsPdf } from '@/utils/resumePdf'
 import { getSuggestionTargetLabel, normalizeSuggestionSection } from '@/utils/suggestionTarget'
 import { groupTechnicalSkills } from '@/utils/skillGroups'
+import { buildWordDiff, findUnverifiedResumeClaims } from '@/utils/aiReview'
+import { hasExcessiveContentLoss } from '@/utils/aiContentRetention'
+import { getItem, removeItem, setItem, STORAGE_KEYS } from '@/api/localDb'
 import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
 
 const store = useAppStore()
@@ -24,6 +27,7 @@ const selectedResumeId = ref('')
 const resumePreview = ref<HTMLElement | null>(null)
 const resumeFileInput = ref<HTMLInputElement | null>(null)
 const uploadingResume = ref(false)
+const reparsingResume = ref(false)
 const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string } | null>(null)
 const selectedResume = computed(() => store.resumes.find(r => r.id === selectedResumeId.value))
 
@@ -43,11 +47,11 @@ const defaultTemplateConfig = {
   showPhoto: false,
 }
 
-/** 实际生效的模板配置（合并默认值） */
+/** 实际生效的模板配置。正文始终使用单栏，避免打印时窄栏断词。 */
 const templateConfig = computed(() => {
   const tpl = currentTemplate.value
   if (!tpl) return defaultTemplateConfig
-  return { ...defaultTemplateConfig, ...tpl.config }
+  return { ...defaultTemplateConfig, ...tpl.config, layout: 'single-column' as const }
 })
 
 /** 将模板色预先混合成 HEX，避免 html2canvas 无法解析现代 CSS 颜色函数。 */
@@ -75,11 +79,11 @@ const layoutClass = computed(() => {
   if (templateId === 'tpl-ats-single-column') return 'tpl-layout-ats'
   if (templateId === 'tpl-modern-sidebar') return 'tpl-layout-modern-sidebar'
   if (templateId === 'tpl-timeline-classic') return 'tpl-layout-timeline'
-  switch (templateConfig.value.layout) {
-    case 'two-column': return 'tpl-layout-two-column'
-    case 'sidebar': return 'tpl-layout-sidebar'
-    default: return 'tpl-layout-single-column'
-  }
+  if (templateId === 'tpl-executive-formal') return 'tpl-layout-executive'
+  if (templateId === 'tpl-consulting-brief') return 'tpl-layout-consulting'
+  if (templateId === 'tpl-product-editorial') return 'tpl-layout-product'
+  if (templateId === 'tpl-campus-fresh') return 'tpl-layout-campus'
+  return 'tpl-layout-single-column'
 })
 
 /** 预览模式头部样式类 */
@@ -104,6 +108,16 @@ const defaultContent = () => ({
 
 const editContent = ref<any>(defaultContent())
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
+const savedContentSnapshot = ref('')
+const recoveredDraft = ref(false)
+const history = ref<any[]>([])
+const historyIndex = ref(-1)
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+let historyTimer: ReturnType<typeof setTimeout> | null = null
+let applyingHistory = false
+const hasUnsavedChanges = computed(() => Boolean(selectedResumeId.value) && JSON.stringify(editContent.value) !== savedContentSnapshot.value)
+const canUndoEdit = computed(() => historyIndex.value > 0)
+const canRedoEdit = computed(() => historyIndex.value >= 0 && historyIndex.value < history.value.length - 1)
 
 /** 合并简历内容与默认结构，确保所有字段存在 */
 function mergeContent(content: any): any {
@@ -111,8 +125,8 @@ function mergeContent(content: any): any {
   if (!content || typeof content !== 'object') return base
   return {
     basicInfo: { ...base.basicInfo, ...(content.basicInfo || {}) },
-    education: Array.isArray(content.education) ? content.education : base.education,
-    experience: Array.isArray(content.experience) ? content.experience : base.experience,
+    education: Array.isArray(content.education) ? content.education.map((item: any) => ({ ...item, startDate: normalizeMonth(item.startDate), endDate: normalizeMonth(item.endDate) })) : base.education,
+    experience: Array.isArray(content.experience) ? content.experience.map((item: any) => ({ ...item, startDate: normalizeMonth(item.startDate), endDate: normalizeMonth(item.endDate) })) : base.experience,
     projects: Array.isArray(content.projects) ? content.projects : base.projects,
     skills: content.skills || base.skills,
     certifications: Array.isArray(content.certifications) ? content.certifications : base.certifications,
@@ -120,24 +134,152 @@ function mergeContent(content: any): any {
   }
 }
 
+function normalizeMonth(value: unknown) {
+  const text = String(value || '').trim()
+  if (!text || text === '至今') return text
+  const match = text.match(/^(\d{4})[.年/-](\d{1,2})(?:月)?$/)
+  return match ? `${match[1]}-${match[2].padStart(2, '0')}` : text
+}
+
+function cloneContent(content: any) {
+  return JSON.parse(JSON.stringify(content))
+}
+
+function workspaceDrafts() {
+  return getItem<Record<string, { content: ResumeContent; savedAt: string }>>(STORAGE_KEYS.workspaceDrafts, {})
+}
+
+function resetEditHistory(content: any) {
+  history.value = [cloneContent(content)]
+  historyIndex.value = 0
+}
+
+function loadResumeEditor(resume: any) {
+  const persisted = mergeContent(resume.content)
+  const draft = workspaceDrafts()[resume.id]
+  const draftContent = draft?.content ? mergeContent(draft.content) : null
+  recoveredDraft.value = Boolean(draftContent && JSON.stringify(draftContent) !== JSON.stringify(persisted))
+  applyingHistory = true
+  editContent.value = draftContent || persisted
+  savedContentSnapshot.value = JSON.stringify(persisted)
+  resetEditHistory(editContent.value)
+  nextTick(() => { applyingHistory = false })
+}
+
+function acceptPersistedResume(resume: any) {
+  const content = mergeContent(resume.content)
+  applyingHistory = true
+  editContent.value = content
+  savedContentSnapshot.value = JSON.stringify(content)
+  clearWorkspaceDraft(resume.id)
+  resetEditHistory(content)
+  nextTick(() => { applyingHistory = false })
+}
+
+function persistWorkspaceDraftFor(resumeId: string, content: ResumeContent) {
+  if (!resumeId) return
+  const drafts = workspaceDrafts()
+  drafts[resumeId] = { content: cloneContent(content), savedAt: new Date().toISOString() }
+  setItem(STORAGE_KEYS.workspaceDrafts, drafts)
+}
+
+function persistWorkspaceDraft() {
+  if (!selectedResumeId.value || !hasUnsavedChanges.value) return
+  persistWorkspaceDraftFor(selectedResumeId.value, editContent.value)
+}
+
+function clearWorkspaceDraft(resumeId = selectedResumeId.value) {
+  if (!resumeId) return
+  const drafts = workspaceDrafts()
+  if (!drafts[resumeId]) return
+  delete drafts[resumeId]
+  if (Object.keys(drafts).length) setItem(STORAGE_KEYS.workspaceDrafts, drafts)
+  else removeItem(STORAGE_KEYS.workspaceDrafts)
+  recoveredDraft.value = false
+}
+
+function discardRecoveredDraft() {
+  const resume = selectedResume.value
+  if (!resume) return
+  clearWorkspaceDraft(resume.id)
+  loadResumeEditor({ ...resume, content: resume.content })
+}
+
+function applyHistorySnapshot(index: number) {
+  const snapshot = history.value[index]
+  if (!snapshot) return
+  applyingHistory = true
+  historyIndex.value = index
+  editContent.value = cloneContent(snapshot)
+  nextTick(() => { applyingHistory = false })
+}
+
+function undoEdit() {
+  if (canUndoEdit.value) applyHistorySnapshot(historyIndex.value - 1)
+}
+
+function redoEdit() {
+  if (canRedoEdit.value) applyHistorySnapshot(historyIndex.value + 1)
+}
+
+watch(editContent, () => {
+  if (applyingHistory || !selectedResumeId.value) return
+  if (draftTimer) clearTimeout(draftTimer)
+  draftTimer = setTimeout(persistWorkspaceDraft, 600)
+  if (historyTimer) clearTimeout(historyTimer)
+  historyTimer = setTimeout(() => {
+    const snapshot = cloneContent(editContent.value)
+    if (JSON.stringify(history.value[historyIndex.value]) === JSON.stringify(snapshot)) return
+    history.value = [...history.value.slice(0, historyIndex.value + 1), snapshot].slice(-50)
+    historyIndex.value = history.value.length - 1
+  }, 350)
+}, { deep: true })
+
 // 监听 resumes 加载完成后，自动选中第一份简历
 watch(() => store.resumes, (resumes) => {
   if (resumes.length > 0 && !selectedResumeId.value) {
     const requested = typeof route.query.resumeId === 'string' ? route.query.resumeId : ''
     const resume = resumes.find(item => item.id === requested) || resumes[0]
     selectedResumeId.value = resume.id
-    editContent.value = mergeContent(resume.content)
+    loadResumeEditor(resume)
     store.setCurrentResume(resume)
   }
 }, { immediate: true })
 
+watch(() => route.query.resumeId, (resumeId) => {
+  if (typeof resumeId !== 'string' || resumeId === selectedResumeId.value) return
+  const resume = store.resumes.find(item => item.id === resumeId)
+  if (resume) selectedResumeId.value = resume.id
+})
+
 // 切换简历时更新编辑内容
-watch(selectedResumeId, (newId) => {
+watch(selectedResumeId, (newId, oldId) => {
+  if (oldId && hasUnsavedChanges.value) persistWorkspaceDraftFor(oldId, editContent.value)
   const resume = store.resumes.find(r => r.id === newId)
   if (resume) {
-    editContent.value = mergeContent(resume.content)
+    loadResumeEditor(resume)
     store.setCurrentResume(resume)
   }
+})
+
+function protectUnsavedChanges(event: BeforeUnloadEvent) {
+  if (!hasUnsavedChanges.value) return
+  persistWorkspaceDraft()
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+window.addEventListener('beforeunload', protectUnsavedChanges)
+onBeforeRouteLeave(() => {
+  if (!hasUnsavedChanges.value) return true
+  persistWorkspaceDraft()
+  return window.confirm('当前简历还有未保存修改，草稿已暂存在本地。仍要离开工作台吗？')
+})
+onBeforeUnmount(() => {
+  if (draftTimer) clearTimeout(draftTimer)
+  if (historyTimer) clearTimeout(historyTimer)
+  persistWorkspaceDraft()
+  window.removeEventListener('beforeunload', protectUnsavedChanges)
 })
 
 const aiPanelOpen = ref(true)
@@ -145,6 +287,20 @@ const aiInput = ref('')
 const aiLoading = ref(false)
 const aiAssistantResult = ref('')
 const aiAssistantResultTitle = ref('')
+const assistantAction = ref<'rewrite' | 'compress' | 'expand'>('rewrite')
+const assistantActions = [
+  { value: 'rewrite', label: '美化简历', hint: '职业化措辞，突出贡献，保留原有事实' },
+  { value: 'compress', label: '精简内容', hint: '减少冗余，保留关键贡献' },
+  { value: 'expand', label: '补全信息', hint: '补充可验证的职责与结果框架' },
+] as const
+const assistantPromptTemplates = [
+  '美化简历措辞，使用强行动动词，突出个人贡献',
+  '按“技术/方法 + 实现功能 + 个人贡献”写成 3-5 条，补全已知实现细节',
+  '分点改写，每点突出一个职责或成果，不编造数据',
+  '保留真实技术栈，突出技术决策和个人贡献',
+  '精简为 3 条，每条不超过 35 字，去掉重复表述',
+  '面向前端岗位，突出性能、交互和协作贡献',
+]
 type EditableAiTarget = {
   key: string
   label: string
@@ -156,6 +312,13 @@ const assistantTargetKey = ref('basicInfo.summary')
 const fieldOptimizationDraft = ref<{ target: EditableAiTarget; before: string; after: string; instruction: string } | null>(null)
 const fieldOptimizing = ref(false)
 const fieldApplying = ref(false)
+const fieldClaimsConfirmed = ref(false)
+const fieldOptimizationDiff = computed(() => fieldOptimizationDraft.value
+  ? buildWordDiff(fieldOptimizationDraft.value.before, fieldOptimizationDraft.value.after)
+  : [])
+const fieldClaimRisks = computed(() => fieldOptimizationDraft.value
+  ? findUnverifiedResumeClaims(fieldOptimizationDraft.value.before, fieldOptimizationDraft.value.after)
+  : [])
 
 const editableAiTargets = computed<EditableAiTarget[]>(() => {
   const targets: EditableAiTarget[] = [{
@@ -189,19 +352,80 @@ const editableAiTargets = computed<EditableAiTarget[]>(() => {
 
 const selectedAssistantTarget = computed(() => editableAiTargets.value.find(target => target.key === assistantTargetKey.value) || editableAiTargets.value[0])
 
+function applyAssistantPrompt(prompt: string) {
+  aiInput.value = prompt
+}
+
+function splitResumePoints(value: string): string[] {
+  return String(value || '')
+    .split(/\r?\n+/)
+    .map(line => line.replace(/^\s*(?:[-*+]|[•·]|\d+[.)、．])\s*/, '').trim())
+    .filter(Boolean)
+}
+
+function formatAiDraft(target: EditableAiTarget, value: string): string {
+  const text = String(value || '').trim()
+  if (!/项目|工作|经历|描述|成果/.test(target.section)) return text
+  const points = splitResumePoints(text)
+  if (points.length > 1) return points.map(point => `- ${point}`).join('\n')
+  const sentences = text.split(/(?<=[。；;！!?])\s*/).map(item => item.trim()).filter(Boolean)
+  return sentences.length > 1 ? sentences.map(item => `- ${item}`).join('\n') : text
+}
+
+function buildAssistantContext(target: EditableAiTarget): string {
+  const projectMatch = target.key.match(/^projects\.(\d+)\./)
+  if (!projectMatch) return ''
+  const project = editContent.value.projects[Number(projectMatch[1])]
+  if (!project) return ''
+  const facts = [
+    project.name ? `项目名称：${project.name}` : '',
+    project.role ? `项目角色：${project.role}` : '',
+    project.techStack?.length ? `技术栈：${project.techStack.join('、')}` : '',
+    project.result ? `已知成果：${project.result}` : '',
+  ].filter(Boolean)
+  return facts.length ? `\n\n项目已知事实（必须优先使用，不得虚构）：\n${facts.join('\n')}` : ''
+}
+
 function findEditableAiTarget(key: string) {
   return editableAiTargets.value.find(target => target.key === key)
 }
 
 async function openFieldOptimization(target: EditableAiTarget, instruction = '') {
+  await runAssistantAction(target, 'rewrite', instruction)
+}
+
+async function runAssistantAction(
+  target: EditableAiTarget,
+  action: 'rewrite' | 'compress' | 'expand' = assistantAction.value,
+  instruction = '',
+) {
   const before = target.getValue().trim()
   if (!before) return toast.error(`请先填写${target.label}，再使用 AI 优化。`)
+  const labels = { rewrite: '优化表达', compress: '精简内容', expand: '补全信息' }
   fieldOptimizing.value = true
   try {
-    const after = await store.rewriteSection(target.section, before, instruction)
-    fieldOptimizationDraft.value = { target, before, after, instruction }
+    const context = buildAssistantContext(target)
+    const source = `${before}${context}`
+    const after = action === 'expand'
+      ? await store.expandSection(target.section, source, instruction)
+      : action === 'compress'
+        ? await store.compressSection(target.section, source, instruction)
+        : await store.rewriteSection(target.section, source, instruction)
+    const formattedAfter = formatAiDraft(target, after)
+    const normalize = (value: string) => value.replace(/[\s\-•·，。；;、]/g, '')
+    if (normalize(formattedAfter) === normalize(before)) {
+      toast.error('AI 返回结果与原文没有实质变化，请使用提示词说明需要突出或精简的内容。')
+      return
+    }
+    if (action !== 'compress' && hasExcessiveContentLoss(before, formattedAfter)) {
+      toast.error('AI 草稿遗漏了较多原有内容，已阻止应用。请重新生成，要求保留全部职责、技术和成果。')
+      return
+    }
+    fieldOptimizationDraft.value = { target, before, after: formattedAfter, instruction }
+    fieldClaimsConfirmed.value = false
+    showAssistantResult(`${target.label}：${labels[action]}`, formattedAfter)
   } catch (e: any) {
-    toast.error(e?.message || 'AI 优化失败')
+    toast.error(e?.message || `${labels[action]}失败`)
   } finally {
     fieldOptimizing.value = false
   }
@@ -210,19 +434,20 @@ async function openFieldOptimization(target: EditableAiTarget, instruction = '')
 async function rerunFieldOptimization() {
   const draft = fieldOptimizationDraft.value
   if (!draft) return
-  await openFieldOptimization(draft.target, draft.instruction)
+  await runAssistantAction(draft.target, assistantAction.value, draft.instruction)
 }
 
 async function confirmFieldOptimization() {
   const draft = fieldOptimizationDraft.value
   if (!draft || !selectedResumeId.value || !draft.after.trim()) return
+  if (fieldClaimRisks.value.length && !fieldClaimsConfirmed.value) return toast.error('请先核对 AI 新增的数字、技术或资质。')
   fieldApplying.value = true
   try {
     await store.updateResume(selectedResumeId.value, { content: editContent.value })
     await store.createVersion(selectedResumeId.value, `单项 AI 优化前 ${new Date().toLocaleString('zh-CN')}`, draft.target.label)
     draft.target.setValue(draft.after.trim())
     const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
-    editContent.value = mergeContent(updated.content)
+    acceptPersistedResume(updated)
     store.setCurrentResume(updated)
     fieldOptimizationDraft.value = null
     toast.success(`已应用到${draft.target.label}，可在版本管理中回滚。`)
@@ -255,36 +480,14 @@ async function sendAiCommand() {
   if (!aiInput.value.trim() || !selectedResumeId.value) return
   const target = selectedAssistantTarget.value
   if (!target) return toast.error('当前简历没有可优化的字段。')
-  await openFieldOptimization(target, aiInput.value)
-  if (fieldOptimizationDraft.value) showAssistantResult(`${target.label}优化草稿`, fieldOptimizationDraft.value.after)
+  await runAssistantAction(target, assistantAction.value, aiInput.value)
   aiInput.value = ''
 }
 
-/** 快捷指令：优化当前段落表达 */
-async function quickOptimize() {
-  if (!selectedResumeId.value) return
-  const target = selectedAssistantTarget.value
-  if (!target) return
-  await openFieldOptimization(target)
-  if (fieldOptimizationDraft.value) showAssistantResult(`${target.label}优化草稿`, fieldOptimizationDraft.value.after)
-}
-
-/** 快捷指令：补充量化数据 */
-async function quickExpand() {
-  if (!selectedResumeId.value) return
-  aiLoading.value = true
-  try {
-    const exp = editContent.value.experience[0]
-    const section = exp?.bullets?.filter(Boolean).join('\n') || editContent.value.basicInfo.summary?.trim()
-    if (!section) return toast.error('请先填写一条工作经历或个人简介，再让 AI 提供补充方向。')
-    const result = await store.expandSection(exp ? '工作经历' : '个人简介', section)
-    showAssistantResult(exp ? '工作经历补充草稿' : '个人简介补充草稿', result)
-    toast.success('扩写建议已生成')
-  } catch (e: any) {
-    toast.error(e?.message || '扩写失败')
-  } finally {
-    aiLoading.value = false
-  }
+async function quickRunAssistantAction(action: 'rewrite' | 'compress' | 'expand') {
+  if (!selectedResumeId.value || !selectedAssistantTarget.value) return
+  assistantAction.value = action
+  await runAssistantAction(selectedAssistantTarget.value, action)
 }
 
 /** 快捷指令：AI 分析简历 */
@@ -292,6 +495,9 @@ async function quickAnalyze() {
   if (!selectedResumeId.value) return
   aiLoading.value = true
   try {
+    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    acceptPersistedResume(updated)
+    store.setCurrentResume(updated)
     await store.startAnalysis(selectedResumeId.value)
     toast.success('AI 分析完成，请查看建议')
   } catch (e: any) {
@@ -307,9 +513,16 @@ const suggestionFieldDraft = ref<SuggestionFieldDraft | null>(null)
 const refinementInstruction = ref('')
 const refiningSuggestion = ref(false)
 const applyingSuggestion = ref(false)
+const suggestionClaimsConfirmed = ref(false)
 
 const suggestionTargetSection = computed(() => normalizeSuggestionSection(selectedSuggestion.value?.section))
 const suggestionTargetLabel = computed(() => getSuggestionTargetLabel(selectedSuggestion.value?.section))
+const suggestionDraftText = computed(() => {
+  const value = suggestionFieldDraft.value?.value
+  return Array.isArray(value) ? value.join('\n') : String(value || '')
+})
+const suggestionDiff = computed(() => buildWordDiff(suggestionCurrentValue(), suggestionDraftText.value))
+const suggestionClaimRisks = computed(() => findUnverifiedResumeClaims(suggestionCurrentValue(), suggestionDraftText.value))
 
 /** Read the actual current field so the comparison never relies on a stale AI-returned original. */
 function suggestionCurrentValue(suggestion = selectedSuggestion.value): string {
@@ -339,17 +552,18 @@ function openSuggestionPreview(suggestion: Suggestion) {
   else if (section === 'basicInfo.email') suggestionFieldDraft.value = { field: 'email', label: '邮箱', value: suggestion.suggested }
   else suggestionFieldDraft.value = null
   refinementInstruction.value = ''
+  suggestionClaimsConfirmed.value = false
 }
 
 function addSuggestionDraftLine() {
   suggestionDraftLines.value.push('')
-  if (suggestionFieldDraft.value?.field === 'experienceBullets') suggestionFieldDraft.value.value = suggestionDraftLines.value
+  if (suggestionFieldDraft.value && Array.isArray(suggestionFieldDraft.value.value)) suggestionFieldDraft.value.value = suggestionDraftLines.value
 }
 
 function removeSuggestionDraftLine(index: number) {
   if (suggestionDraftLines.value.length === 1) return
   suggestionDraftLines.value.splice(index, 1)
-  if (suggestionFieldDraft.value?.field === 'experienceBullets') suggestionFieldDraft.value.value = suggestionDraftLines.value
+  if (suggestionFieldDraft.value && Array.isArray(suggestionFieldDraft.value.value)) suggestionFieldDraft.value.value = suggestionDraftLines.value
 }
 
 /** Confirm the reviewed suggestion. Store snapshots the original before persistence. */
@@ -362,11 +576,12 @@ async function applySuggestion(suggestionId: string) {
   const edited = suggestionDraftLines.value.map(line => line.trim()).filter(Boolean).join('\n')
   if (!edited) return toast.error('请至少保留一条建议内容')
   const fieldValue = suggestionFieldDraft.value?.value
-  const editedValue = Array.isArray(fieldValue) ? fieldValue.map(item => item.trim()).filter(Boolean).join('\n') : String(fieldValue || edited).trim()
+  const editedValue = Array.isArray(fieldValue) ? suggestionDraftLines.value.map(item => item.trim()).filter(Boolean).join('\n') : String(fieldValue || edited).trim()
+  if (suggestionClaimRisks.value.length && !suggestionClaimsConfirmed.value) return toast.error('请先核对 AI 新增的数字、技术或资质。')
   applyingSuggestion.value = true
   try {
     const updated = await store.applySuggestion(suggestionId, editedValue)
-    editContent.value = mergeContent(updated.content)
+    acceptPersistedResume(updated)
     store.setCurrentResume(updated)
     selectedSuggestion.value = null
     toast.success('已采纳建议')
@@ -394,6 +609,7 @@ async function refineSuggestionWithAi() {
     } else {
       suggestionFieldDraft.value.value = rewritten
     }
+    suggestionClaimsConfirmed.value = false
     refinementInstruction.value = ''
     toast.success('AI 已生成新草稿，请检查后确认应用')
   } catch (e: any) {
@@ -406,7 +622,7 @@ async function refineSuggestionWithAi() {
 async function undoLastSuggestion() {
   try {
     const updated = await store.undoLastSuggestion()
-    editContent.value = mergeContent(updated.content)
+    acceptPersistedResume(updated)
     store.setCurrentResume(updated)
   } catch (e: any) {
     toast.error(e?.message || '撤销失败')
@@ -542,7 +758,7 @@ async function confirmImportDraft() {
     // Legacy direct import path: store.uploadResume(file). Review confirmation now persists via createResume.
     const resume = await store.createResume({ title: importDraft.value.file.name.replace(/\.(pdf|docx)$/i, ''), content: importDraft.value.content, source: 'upload' })
     selectedResumeId.value = resume.id
-    editContent.value = mergeContent(resume.content)
+    acceptPersistedResume(resume)
     store.setCurrentResume(resume)
     activeTab.value = 'edit'
     importDraft.value = null
@@ -554,10 +770,27 @@ async function confirmImportDraft() {
   }
 }
 
+async function reparseImportDraft(mode: 'local' | 'ai' | 'ocr') {
+  if (!importDraft.value || reparsingResume.value) return
+  reparsingResume.value = true
+  try {
+    let sourceText = importDraft.value.sourceText
+    if (mode === 'ocr') sourceText = await extractTextWithOcr(importDraft.value.file)
+    const content = await reparseResumeText(sourceText, mode === 'ai' ? 'ai' : 'local')
+    importDraft.value = { ...importDraft.value, sourceText, content }
+    toast.success(mode === 'ocr' ? 'OCR 重新识别完成' : mode === 'ai' ? 'AI 重新识别完成' : '本地规则重新识别完成')
+  } catch (e: any) {
+    toast.error(e?.message || '重新识别失败')
+  } finally {
+    reparsingResume.value = false
+  }
+}
+
 async function saveResume() {
   if (!selectedResumeId.value) return
   try {
-    await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    acceptPersistedResume(updated)
     toast.success('保存成功')
   } catch (e: any) {
     toast.error(e?.message || '保存失败')
@@ -568,6 +801,7 @@ async function printResume() {
   if (!selectedResumeId.value) return
   try {
     const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    acceptPersistedResume(resume)
     activeTab.value = 'preview'
     await nextTick()
     if (!resumePreview.value) throw new Error('预览尚未准备完成')
@@ -581,6 +815,7 @@ async function printResume() {
 async function downloadPdf() {
   if (!selectedResumeId.value || !resumePreview.value || !selectedResume.value) return
   const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+  acceptPersistedResume(resume)
   await nextTick()
   await downloadResumePdf(resumePreview.value, resume)
 }
@@ -588,7 +823,7 @@ async function downloadPdf() {
 async function changeTemplate(templateId: string) {
   if (!selectedResumeId.value || !selectedResume.value) return
   const resume = await store.applyTemplate(selectedResumeId.value, templateId)
-  editContent.value = mergeContent(resume.content)
+  acceptPersistedResume(resume)
   store.setCurrentResume(resume)
 }
 
@@ -646,6 +881,9 @@ const stats = computed(() => [
         </div>
       </div>
       <div class="flex items-center gap-2">
+        <span v-if="hasUnsavedChanges" class="text-[10px] font-medium text-amber-700">未保存 · 已暂存</span>
+        <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canUndoEdit" aria-label="撤销编辑" @click="undoEdit"><Undo2 class="h-3.5 w-3.5" /></button>
+        <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canRedoEdit" aria-label="重做编辑" @click="redoEdit"><Redo2 class="h-3.5 w-3.5" /></button>
         <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="store.loading.submitting || !selectedResumeId" @click="saveResume">
           <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
           <Save v-else class="h-3 w-3" /> 保存
@@ -681,6 +919,7 @@ const stats = computed(() => [
         </div>
         <!-- 编辑模式 -->
         <div v-else-if="activeTab === 'edit'" class="mx-auto max-w-3xl p-6 font-mono">
+          <div v-if="recoveredDraft" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
           <!-- 基本信息 -->
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
@@ -731,25 +970,25 @@ const stats = computed(() => [
                   <input v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                   <input v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeExperience(idx)">
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeExperience(Number(idx))">
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
               <div class="grid grid-cols-2 gap-3">
-                <input v-model="exp.startDate" placeholder="开始时间 如 2023-01" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <input v-model="exp.endDate" placeholder="结束时间 如 2025-01" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="exp.startDate" type="month" aria-label="工作开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <div class="flex items-center gap-1"><input v-model="exp.endDate" :type="exp.endDate === '至今' ? 'text' : 'month'" aria-label="工作结束月份" placeholder="至今" class="min-w-0 flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" /><button class="text-[10px] text-personal-700 hover:underline" @click="exp.endDate = exp.endDate === '至今' ? '' : '至今'">{{ exp.endDate === '至今' ? '选择月份' : '至今' }}</button></div>
               </div>
               <div class="mt-3">
                 <div class="mb-1 flex items-center justify-between">
                   <label class="text-[10px] text-gray-400">工作内容（多条）</label>
-                  <button class="flex items-center gap-1 text-[10px] text-personal-600 hover:underline" @click="addBullet(idx)">
+                  <button class="flex items-center gap-1 text-[10px] text-personal-600 hover:underline" @click="addBullet(Number(idx))">
                     <Plus class="h-2.5 w-2.5" /> 添加一条
                   </button>
                 </div>
                 <div v-for="(b, bi) in exp.bullets" :key="bi" class="mb-1.5 flex items-start gap-2">
                   <textarea v-model="exp.bullets[bi]" rows="1" placeholder="描述一条工作内容/成果" class="flex-1 border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
                   <button class="mt-1 text-personal-500 hover:text-personal-800 disabled:opacity-30" :disabled="fieldOptimizing || !String(exp.bullets[bi] || '').trim()" aria-label="单独优化该条工作经历" @click="openFieldOptimization(findEditableAiTarget(`experience.${idx}.bullets.${bi}`)!)"><Wand2 class="h-3 w-3" /></button>
-                  <button class="mt-1 text-gray-300 hover:text-red-500" @click="removeBullet(idx, bi)">
+                  <button class="mt-1 text-gray-300 hover:text-red-500" @click="removeBullet(Number(idx), Number(bi))">
                     <X class="h-3 w-3" />
                   </button>
                 </div>
@@ -778,14 +1017,14 @@ const stats = computed(() => [
                   <input v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                   <input v-model="edu.major" placeholder="专业" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeEducation(idx)">
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeEducation(Number(idx))">
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
               <div class="grid grid-cols-3 gap-3">
                 <input v-model="edu.degree" placeholder="学位 如 本科" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <input v-model="edu.startDate" placeholder="开始时间 如 2019-09" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <input v-model="edu.endDate" placeholder="结束时间 如 2023-06" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="edu.startDate" type="month" aria-label="教育开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input v-model="edu.endDate" type="month" aria-label="教育结束月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="mt-2">
                 <input v-model="edu.gpa" placeholder="GPA（选填）如 3.8/4.0" class="w-full border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
@@ -813,7 +1052,7 @@ const stats = computed(() => [
                   <input v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                   <input v-model="proj.role" placeholder="担任角色 如 前端负责人" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeProject(idx)">
+                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeProject(Number(idx))">
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -842,7 +1081,7 @@ const stats = computed(() => [
               <div class="mt-1 flex flex-wrap gap-1.5">
                 <span v-for="(s, i) in editContent.skills.technical" :key="i" class="flex items-center gap-1 rounded bg-personal-50 px-2 py-0.5 text-xs text-personal-700">
                   {{ s }}
-                  <button class="text-personal-400 hover:text-red-500" @click="removeTechnicalSkill(i)">
+                  <button class="text-personal-400 hover:text-red-500" @click="removeTechnicalSkill(Number(i))">
                     <X class="h-2.5 w-2.5" />
                   </button>
                 </span>
@@ -857,7 +1096,7 @@ const stats = computed(() => [
               <div class="mt-1 flex flex-wrap gap-1.5">
                 <span v-for="(s, i) in editContent.skills.soft" :key="i" class="flex items-center gap-1 rounded bg-purple-50 px-2 py-0.5 text-xs text-purple-700">
                   {{ s }}
-                  <button class="text-purple-400 hover:text-red-500" @click="removeSoftSkill(i)">
+                  <button class="text-purple-400 hover:text-red-500" @click="removeSoftSkill(Number(i))">
                     <X class="h-2.5 w-2.5" />
                   </button>
                 </span>
@@ -891,8 +1130,8 @@ const stats = computed(() => [
           </header>
           <p v-if="editContent.basicInfo.summary" class="tpl-summary">{{ editContent.basicInfo.summary }}</p>
 
-          <!-- 双栏/侧栏布局：主内容区 + 侧栏 -->
-          <div class="tpl-body" :class="{ 'tpl-body-grid': templateConfig.layout !== 'single-column' }">
+          <!-- 正文统一使用单栏，确保打印和 ATS 阅读顺序稳定。 -->
+          <div class="tpl-body">
             <div class="tpl-main">
               <!-- 教育背景 -->
               <div v-if="editContent.education.length > 0" class="mt-6 tpl-section">
@@ -931,36 +1170,19 @@ const stats = computed(() => [
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ proj.name }}<template v-if="proj.role"> · {{ proj.role }}</template></h3>
                   </div>
-                  <p v-if="proj.description" class="mt-1 text-sm text-gray-600">{{ proj.description }}</p>
+                  <ul v-if="proj.description" class="mt-2 space-y-1 text-sm leading-6 text-gray-600">
+                    <li v-for="(point, pointIndex) in splitResumePoints(proj.description)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li>
+                  </ul>
                   <p v-if="proj.techStack?.length" class="mt-1 text-xs text-gray-500">技术：{{ proj.techStack.join('、') }}</p>
                   <p v-if="proj.link" class="mt-1 break-all text-xs text-gray-500">{{ proj.link }}</p>
-                  <p v-if="proj.result" class="mt-0.5 text-sm tpl-text-primary">成果：{{ proj.result }}</p>
+                  <ul v-if="proj.result" class="mt-1 space-y-1 text-sm tpl-text-primary"><li v-for="(point, pointIndex) in splitResumePoints(proj.result)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li></ul>
                 </div>
               </div>
             </div>
 
-            <!-- 侧栏（双栏/侧栏布局时显示技能） -->
-            <aside v-if="templateConfig.layout !== 'single-column' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0)" class="tpl-sidebar mt-6">
-              <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
-              <div class="tpl-skill-groups">
-                <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
-                <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
-                <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
-                <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
-                <div v-if="editContent.certifications?.length" class="mt-4">
-                  <p class="tpl-skill-label">证书</p>
-                  <p class="text-sm text-gray-600">{{ editContent.certifications.join('、') }}</p>
-                </div>
-                <div v-if="editContent.languages?.length" class="mt-4">
-                  <p class="tpl-skill-label">语言能力</p>
-                  <p class="text-sm text-gray-600">{{ editContent.languages.join('、') }}</p>
-                </div>
-              </div>
-            </aside>
           </div>
 
-          <!-- 单栏布局时技能显示在主区 -->
-          <div v-if="templateConfig.layout === 'single-column' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0)" class="mt-6 tpl-section">
+          <div v-if="editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0 || editContent.certifications?.length || editContent.languages?.length" class="mt-6 tpl-section">
             <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
             <div class="tpl-skill-groups">
               <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
@@ -1003,50 +1225,31 @@ const stats = computed(() => [
           </button>
         </div>
 
-        <!-- 状态信息 -->
-        <div class="border-b border-gray-100 px-4 py-3">
-          <div class="grid grid-cols-4 gap-2 text-center">
-            <div v-for="s in stats" :key="s.label">
-              <p class="text-lg font-bold text-personal-700">{{ s.value }}</p>
-              <p class="text-[9px] text-gray-400">{{ s.label }}</p>
-            </div>
-          </div>
-        </div>
-
-        <!-- 快捷操作 -->
+        <!-- Guided field workflow keeps every AI action reviewable and reversible. -->
         <div class="border-b border-gray-100 p-3">
-          <p class="mb-2 text-[10px] font-medium text-gray-400">快捷指令</p>
-          <label class="mb-2 block text-[10px] text-gray-500">AI 选择当前字段
-            <select v-model="assistantTargetKey" class="mt-1 w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700 outline-none focus:border-personal-500">
+          <div class="flex items-center gap-2">
+            <select v-model="assistantTargetKey" aria-label="AI 选择当前字段" class="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700 outline-none focus:border-personal-500">
               <option v-for="target in editableAiTargets" :key="target.key" :value="target.key">{{ target.label }}</option>
             </select>
-          </label>
-          <div class="space-y-1.5">
-            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickOptimize">
-              <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
-              <Wand2 v-else class="h-3 w-3" /> 优化当前段落的表达
-            </button>
-            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickExpand">
-              <Zap class="h-3 w-3" /> 补充量化数据建议
-            </button>
-            <button class="flex w-full items-center gap-2 rounded-md bg-gray-50 px-3 py-2 text-left text-xs text-gray-600 hover:bg-personal-50 hover:text-personal-700 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickAnalyze">
-              <Lightbulb class="h-3 w-3" /> AI 分析简历匹配度
-            </button>
+            <button class="shrink-0 rounded-md border border-gray-200 px-2 py-1.5 text-[10px] font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="aiLoading || !selectedResumeId" @click="quickAnalyze"><Lightbulb class="inline h-3 w-3" /> 分析</button>
           </div>
+          <div class="mt-2 flex gap-1.5" role="group" aria-label="AI 操作">
+            <button v-for="action in assistantActions" :key="action.value" class="flex-1 rounded-md border px-1.5 py-1.5 text-[10px] font-medium transition" :class="assistantAction === action.value ? 'border-personal-600 bg-personal-700 text-white' : 'border-gray-200 bg-white text-gray-600 hover:border-personal-300 hover:bg-personal-50'" :disabled="fieldOptimizing || !selectedResumeId" @click="assistantAction = action.value">{{ action.label }}</button>
+          </div>
+          <button class="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md bg-personal-700 px-2 py-2 text-[10px] font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="fieldOptimizing || !selectedResumeId" @click="quickRunAssistantAction(assistantAction)"><Loader2 v-if="fieldOptimizing" class="h-3 w-3 animate-spin" /><Wand2 v-else class="h-3 w-3" /> 生成草稿</button>
         </div>
 
-        <div v-if="aiAssistantResult" class="border-b border-personal-100 bg-personal-50/60 p-3">
+        <div v-if="aiAssistantResult" class="border-b border-personal-100 bg-personal-50/60 px-3 py-2">
           <div class="flex items-center justify-between gap-2">
             <p class="text-[10px] font-semibold text-personal-800">{{ aiAssistantResultTitle }}</p>
             <button class="inline-flex shrink-0 items-center gap-1 rounded border border-personal-200 bg-white px-2 py-1 text-[10px] text-personal-700 hover:bg-personal-100" @click="copyAssistantResult"><Copy class="h-3 w-3" /> 复制</button>
           </div>
-          <p class="mt-2 max-h-36 overflow-auto whitespace-pre-wrap text-xs leading-5 text-gray-700">{{ aiAssistantResult }}</p>
-          <p class="mt-2 text-[10px] leading-4 text-gray-500">这是可审阅草稿。使用下方对比窗口确认后，才会写入当前选择的简历字段。</p>
+          <p class="mt-1 max-h-20 overflow-auto whitespace-pre-wrap text-[11px] leading-4 text-gray-700">{{ aiAssistantResult }}</p>
         </div>
 
         <!-- AI 建议列表（来自真实 API） -->
         <div class="flex-1 space-y-3 overflow-auto p-3 scrollbar-thin">
-          <div v-if="aiLoading" class="flex items-center justify-center py-4">
+          <div v-if="aiLoading || fieldOptimizing" class="flex items-center justify-center py-4">
             <Loader2 class="h-4 w-4 animate-spin text-personal-500" />
             <span class="ml-2 text-xs text-gray-400">AI 分析中...</span>
           </div>
@@ -1072,21 +1275,25 @@ const stats = computed(() => [
 
         <!-- 输入框 -->
         <div class="border-t border-gray-200 p-3">
-          <div class="flex items-center gap-2">
-            <input
+          <div class="mb-2 flex flex-wrap gap-1" aria-label="常用提示词">
+            <button v-for="prompt in assistantPromptTemplates" :key="prompt" class="rounded-full border border-personal-100 bg-personal-50 px-2 py-1 text-[9px] text-personal-700 hover:border-personal-300 hover:bg-personal-100" @click="applyAssistantPrompt(prompt)">{{ prompt }}</button>
+          </div>
+          <div class="flex items-end gap-2">
+            <textarea
               v-model="aiInput"
-              @keydown.enter="sendAiCommand"
-              :placeholder="`告诉 AI 如何优化${selectedAssistantTarget?.label || '当前字段'}...`"
-              :disabled="aiLoading"
-              class="flex-1 rounded-md border border-gray-200 px-3 py-1.5 text-xs focus:border-personal-500 focus:outline-none disabled:opacity-50"
+              @keydown.ctrl.enter.prevent="sendAiCommand"
+              :placeholder="`补充要求（可选）：如何${assistantActions.find(item => item.value === assistantAction)?.label || '优化'}${selectedAssistantTarget?.label || '当前字段'}？`"
+              :disabled="aiLoading || fieldOptimizing"
+              rows="2"
+              class="flex-1 resize-none rounded-md border border-gray-200 px-3 py-2 text-xs leading-5 focus:border-personal-500 focus:outline-none disabled:opacity-50"
             />
-            <button class="rounded-md bg-personal-700 px-3 py-1.5 text-xs text-white hover:bg-personal-800 disabled:opacity-50" :disabled="aiLoading || !aiInput.trim()" @click="sendAiCommand">
-              <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
+            <button class="rounded-md bg-personal-700 px-3 py-2 text-xs text-white hover:bg-personal-800 disabled:opacity-50" :disabled="aiLoading || fieldOptimizing || !aiInput.trim()" @click="sendAiCommand">
+              <Loader2 v-if="fieldOptimizing" class="h-3 w-3 animate-spin" />
               <span v-else>发送</span>
             </button>
           </div>
           <p class="mt-1.5 flex items-center gap-1 text-[9px] text-gray-400">
-            <Clock class="h-2 w-2" /> 当前字段：{{ selectedAssistantTarget?.label || '无' }} · 模型：{{ modelInfo }}
+            <Clock class="h-2 w-2" /> 点击提示词可填入要求 · Ctrl + Enter 生成草稿
           </p>
         </div>
       </div>
@@ -1104,7 +1311,7 @@ const stats = computed(() => [
           <button class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700" aria-label="关闭建议对比" @click="selectedSuggestion = null"><X class="h-4 w-4" /></button>
         </div>
         <div class="grid gap-4 p-5 md:grid-cols-2">
-          <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ suggestionCurrentValue() || '此建议会新增内容，没有可替换的原文。' }}</p></section>
+          <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ suggestionCurrentValue() || '此建议会新增内容，没有可替换的原文。' }}</p><div v-if="suggestionDiff.length" class="mt-4 border-t border-gray-200 pt-3"><p class="text-[10px] font-semibold text-gray-500">词语级变化</p><p class="mt-2 whitespace-pre-wrap text-sm leading-6"><span v-for="(segment, index) in suggestionDiff" :key="index" :class="segment.type === 'added' ? 'rounded bg-emerald-100 text-emerald-900' : segment.type === 'removed' ? 'rounded bg-rose-100 text-rose-700 line-through' : 'text-gray-500'">{{ segment.text }}</span></p></div></section>
           <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><div class="flex items-center justify-between"><div><h3 class="text-xs font-semibold text-personal-800">应用后（字段级编辑）</h3><p class="mt-1 text-[10px] text-personal-700">将更新：{{ suggestionTargetLabel }}</p></div><button v-if="suggestionFieldDraft?.field === 'experienceBullets'" class="text-xs font-medium text-personal-700 hover:text-personal-900" @click="addSuggestionDraftLine">添加一条</button></div><p v-if="!suggestionTargetSection || !suggestionFieldDraft" class="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">该建议没有可安全应用的字段。请重新生成建议，避免误改简历内容。</p><label v-else-if="!Array.isArray(suggestionFieldDraft.value)" class="mt-2 block text-[10px] text-personal-800">{{ suggestionFieldDraft.label }}<textarea v-if="suggestionFieldDraft.field !== 'email'" v-model="suggestionFieldDraft.value as string" rows="5" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" /><input v-else v-model="suggestionFieldDraft.value as string" type="email" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" /></label><div v-else class="mt-2 space-y-2"><div v-for="(_, index) in suggestionDraftLines" :key="index" class="flex gap-2"><textarea v-model="suggestionDraftLines[index]" rows="2" class="min-w-0 flex-1 rounded-md border border-personal-200 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-personal-600 focus:ring-1 focus:ring-personal-600" :aria-label="`建议第 ${index + 1} 条`" /><button class="rounded p-1 text-gray-400 hover:bg-white hover:text-red-600 disabled:opacity-30" :disabled="suggestionDraftLines.length === 1" :aria-label="`删除第 ${index + 1} 条建议`" @click="removeSuggestionDraftLine(index)"><Trash2 class="h-4 w-4" /></button></div></div><div v-if="suggestionFieldDraft" class="mt-3 border-t border-personal-100 pt-3">
   <label class="block text-[10px] font-medium text-personal-800">不满意？告诉 AI 这条内容需要怎样调整
     <input v-model="refinementInstruction" class="mt-1 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-personal-600" placeholder="例如：更简洁、突出技术决策、保留原有事实" />
@@ -1113,13 +1320,13 @@ const stats = computed(() => [
     <button class="rounded border border-personal-200 bg-white px-2.5 py-1.5 text-xs font-medium text-personal-700 hover:bg-personal-100 disabled:opacity-50" :disabled="refiningSuggestion || applyingSuggestion || !suggestionFieldDraft" @click="refineSuggestionWithAi">
       <Loader2 v-if="refiningSuggestion" class="h-3 w-3 animate-spin" /><Wand2 v-else class="h-3 w-3" /> AI 再次修改
     </button>
-    <button id="confirm-apply-suggestion" class="rounded bg-personal-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft" @click="applySuggestion(selectedSuggestion.id)">
+    <button id="confirm-apply-suggestion" class="rounded bg-personal-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft || (suggestionClaimRisks.length > 0 && !suggestionClaimsConfirmed)" @click="applySuggestion(selectedSuggestion.id)">
       <Loader2 v-if="applyingSuggestion" class="h-3 w-3 animate-spin" /><Check v-else class="h-3 w-3" /> 确认应用 {{ suggestionTargetLabel }}
     </button>
   </div>
-</div></section>
+</div><div v-if="suggestionClaimRisks.length" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3"><p class="flex items-center gap-1 text-xs font-semibold text-amber-900"><AlertTriangle class="h-3.5 w-3.5" /> AI 新增事实核对</p><ul class="mt-2 space-y-1 text-[11px] leading-5 text-amber-800"><li v-for="risk in suggestionClaimRisks" :key="`${risk.category}-${risk.value}`">• {{ risk.message }}</li></ul><label class="mt-2 flex items-start gap-2 text-[11px] font-medium text-amber-900"><input v-model="suggestionClaimsConfirmed" type="checkbox" class="mt-0.5" /> 已核对新增事实，确认内容真实且可证明</label></div></section>
         </div>
-        <div class="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4"><button class="btn-personal-outline text-xs" :disabled="applyingSuggestion" @click="selectedSuggestion = null">取消</button><button class="btn-personal text-xs" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft" @click="applySuggestion(selectedSuggestion.id)"><Loader2 v-if="applyingSuggestion" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 保存快照并采纳 {{ suggestionTargetLabel }}</button></div>
+        <div class="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4"><button class="btn-personal-outline text-xs" :disabled="applyingSuggestion" @click="selectedSuggestion = null">取消</button><button class="btn-personal text-xs" :disabled="applyingSuggestion || refiningSuggestion || !suggestionTargetSection || !suggestionFieldDraft || (suggestionClaimRisks.length > 0 && !suggestionClaimsConfirmed)" @click="applySuggestion(selectedSuggestion.id)"><Loader2 v-if="applyingSuggestion" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 保存快照并采纳 {{ suggestionTargetLabel }}</button></div>
       </div>
     </div>
     <div v-if="fieldOptimizationDraft" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="确认单项 AI 优化">
@@ -1130,15 +1337,15 @@ const stats = computed(() => [
         </div>
         <div class="grid gap-4 p-5 md:grid-cols-2">
           <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ fieldOptimizationDraft.before }}</p></section>
-          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><h3 class="text-xs font-semibold text-personal-800">应用后（可编辑）</h3><textarea v-model="fieldOptimizationDraft.after" rows="9" class="mt-2 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm leading-6 text-gray-700 outline-none focus:border-personal-600" /></section>
+          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><h3 class="text-xs font-semibold text-personal-800">应用后（可编辑）</h3><textarea v-model="fieldOptimizationDraft.after" rows="9" class="mt-2 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm leading-6 text-gray-700 outline-none focus:border-personal-600" /><div v-if="fieldOptimizationDiff.length" class="mt-3 border-t border-personal-100 pt-3"><p class="text-[10px] font-semibold text-personal-700">词语级变化</p><p class="mt-2 whitespace-pre-wrap text-sm leading-6"><span v-for="(segment, index) in fieldOptimizationDiff" :key="index" :class="segment.type === 'added' ? 'rounded bg-emerald-100 text-emerald-900' : segment.type === 'removed' ? 'rounded bg-rose-100 text-rose-700 line-through' : 'text-gray-500'">{{ segment.text }}</span></p></div><div v-if="fieldClaimRisks.length" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3"><p class="flex items-center gap-1 text-xs font-semibold text-amber-900"><AlertTriangle class="h-3.5 w-3.5" /> AI 新增事实核对</p><ul class="mt-2 space-y-1 text-[11px] leading-5 text-amber-800"><li v-for="risk in fieldClaimRisks" :key="`${risk.category}-${risk.value}`">• {{ risk.message }}</li></ul><label class="mt-2 flex items-start gap-2 text-[11px] font-medium text-amber-900"><input v-model="fieldClaimsConfirmed" type="checkbox" class="mt-0.5" /> 已核对新增事实，确认内容真实且可证明</label></div></section>
         </div>
         <div class="border-t border-gray-100 px-5 py-4">
           <label class="block text-xs text-gray-600">不满意？补充要求后再次生成<input v-model="fieldOptimizationDraft.instruction" class="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs outline-none focus:border-personal-500" placeholder="例如：更精简，突出技术决策，不添加未经证实的数据" /></label>
-          <div class="mt-3 flex justify-end gap-2"><button class="btn-personal-outline text-xs" :disabled="fieldOptimizing || fieldApplying" @click="rerunFieldOptimization"><Loader2 v-if="fieldOptimizing" class="h-3.5 w-3.5 animate-spin" /><Wand2 v-else class="h-3.5 w-3.5" /> AI 再次优化</button><button class="btn-personal text-xs" :disabled="fieldOptimizing || fieldApplying || !fieldOptimizationDraft.after.trim()" @click="confirmFieldOptimization"><Loader2 v-if="fieldApplying" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 创建快照并应用</button></div>
+          <div class="mt-3 flex justify-end gap-2"><button class="btn-personal-outline text-xs" :disabled="fieldOptimizing || fieldApplying" @click="rerunFieldOptimization"><Loader2 v-if="fieldOptimizing" class="h-3.5 w-3.5 animate-spin" /><Wand2 v-else class="h-3.5 w-3.5" /> AI 再次优化</button><button class="btn-personal text-xs" :disabled="fieldOptimizing || fieldApplying || !fieldOptimizationDraft.after.trim() || (fieldClaimRisks.length > 0 && !fieldClaimsConfirmed)" @click="confirmFieldOptimization"><Loader2 v-if="fieldApplying" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 创建快照并应用</button></div>
         </div>
       </div>
     </div>
-    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :saving="uploadingResume" @close="importDraft = null" @confirm="confirmImportDraft" />
+    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :saving="uploadingResume" :reparsing="reparsingResume" :can-ocr="importDraft.file.type === 'application/pdf' || /\.pdf$/i.test(importDraft.file.name)" @close="importDraft = null" @confirm="confirmImportDraft" @reparse="reparseImportDraft" />
   </div>
 </template>
 
@@ -1217,29 +1424,9 @@ const stats = computed(() => [
 .tpl-skill-row dd { margin: 0; color: #374151; word-break: break-word; }
 .tpl-section,
 .tpl-header,
-.tpl-main > div,
-.tpl-sidebar {
+.tpl-main > div {
   break-inside: avoid;
   page-break-inside: avoid;
-}
-
-/* 布局：双栏 */
-.tpl-layout-two-column .tpl-body-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 1.5rem;
-}
-/* 布局：侧栏 */
-.tpl-layout-sidebar .tpl-body-grid {
-  display: grid;
-  grid-template-columns: 1fr 2fr;
-  gap: 1.5rem;
-}
-.tpl-layout-sidebar .tpl-sidebar {
-  order: -1;
-  margin-top: 1.5rem;
-  padding-right: 1rem;
-  border-right: 1px solid #e5e7eb;
 }
 .tpl-layout-business {
   padding: 3rem;
@@ -1251,16 +1438,6 @@ const stats = computed(() => [
 }
 .tpl-layout-business .tpl-identity-card { border-bottom-width: 1px; }
 .tpl-layout-business .tpl-name { font-family: Georgia, 'Times New Roman', serif; }
-.tpl-layout-business .tpl-body-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(11rem, 0.8fr);
-  gap: 2.4rem;
-}
-.tpl-layout-business .tpl-sidebar {
-  margin-top: 1.5rem;
-  padding-left: 1.35rem;
-  border-left: 1px solid #d1d5db;
-}
 .tpl-layout-business .tpl-section-title {
   border-bottom: 0;
   font-family: Georgia, 'Times New Roman', serif;
@@ -1278,17 +1455,6 @@ const stats = computed(() => [
 .tpl-layout-creative .tpl-name-panel { border-color: rgba(255, 255, 255, 0.35); }
 .tpl-layout-creative .tpl-name-label, .tpl-layout-creative .tpl-name, .tpl-layout-creative .tpl-contact-grid dt, .tpl-layout-creative .tpl-contact-grid dd { color: #fff; }
 .tpl-layout-creative .tpl-photo-slot { border-color: rgba(255, 255, 255, 0.65); background: transparent; color: #fff; }
-.tpl-layout-creative .tpl-body-grid {
-  display: grid;
-  grid-template-columns: minmax(10.5rem, 0.75fr) minmax(0, 1.75fr);
-  gap: 2rem;
-}
-.tpl-layout-creative .tpl-sidebar {
-  order: -1;
-  margin-top: 1.5rem;
-  padding-right: 1.35rem;
-  border-right: 2px solid var(--tpl-primary-border);
-}
 .tpl-layout-creative .tpl-section-title {
   border-bottom-width: 2px;
   letter-spacing: 0.02em;
@@ -1336,17 +1502,6 @@ const stats = computed(() => [
 .tpl-layout-modern-sidebar {
   padding: 2.75rem;
 }
-.tpl-layout-modern-sidebar .tpl-body-grid {
-  display: grid;
-  grid-template-columns: minmax(10rem, 0.8fr) minmax(0, 1.9fr);
-  gap: 2rem;
-}
-.tpl-layout-modern-sidebar .tpl-sidebar {
-  order: -1;
-  margin-top: 1.5rem;
-  padding-right: 1.25rem;
-  border-right: 1px solid var(--tpl-primary-border);
-}
 .tpl-layout-modern-sidebar .tpl-section-title {
   border-bottom-width: 2px;
 }
@@ -1371,6 +1526,55 @@ const stats = computed(() => [
   background: #fff;
   content: '';
 }
+.tpl-layout-executive {
+  padding: 3.2rem 3.4rem;
+  color: #1e293b;
+}
+.tpl-layout-executive .tpl-header { border-bottom: 3px double var(--tpl-primary); }
+.tpl-layout-executive .tpl-identity-card { border-bottom: 3px double var(--tpl-primary); }
+.tpl-layout-executive .tpl-section-title {
+  display: block;
+  border-bottom: 0;
+  color: var(--tpl-primary);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-variant: small-caps;
+  letter-spacing: 0.08em;
+}
+.tpl-layout-executive .tpl-section { border-bottom: 1px solid #e2e8f0; padding-bottom: 0.85rem; }
+.tpl-layout-consulting {
+  padding: 2.7rem 3rem;
+  color: #172033;
+}
+.tpl-layout-consulting .tpl-header { border-bottom: 4px solid var(--tpl-primary); }
+.tpl-layout-consulting .tpl-identity-card { border-bottom: 4px solid var(--tpl-primary); }
+.tpl-layout-consulting .tpl-section-title {
+  border: 0;
+  background: var(--tpl-primary-soft);
+  color: var(--tpl-primary);
+  padding: 0.22rem 0.55rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tpl-layout-consulting .tpl-main > .tpl-section { border-left: 3px solid var(--tpl-primary-border); padding-left: 1rem; }
+.tpl-layout-product {
+  overflow: hidden;
+  padding: 2.7rem 3rem;
+}
+.tpl-layout-product .tpl-header-banner { margin: -2.7rem -3rem 1.8rem; padding: 2.1rem 3rem 1.75rem; }
+.tpl-layout-product .tpl-identity-card { margin: -2.7rem -3rem 1.8rem; padding: 1.8rem 3rem; background: var(--tpl-primary); border: 0; }
+.tpl-layout-product .tpl-name-label, .tpl-layout-product .tpl-name, .tpl-layout-product .tpl-contact-grid dt, .tpl-layout-product .tpl-contact-grid dd { color: #fff; }
+.tpl-layout-product .tpl-photo-slot { border-color: rgba(255, 255, 255, 0.65); background: transparent; color: #fff; }
+.tpl-layout-product .tpl-section-title { border-bottom-width: 3px; letter-spacing: 0.03em; }
+.tpl-layout-product .tpl-main > .tpl-section { border-bottom: 1px solid var(--tpl-primary-border); padding-bottom: 0.85rem; }
+.tpl-layout-campus {
+  padding: 2.7rem 3rem;
+  color: #1e3a5f;
+}
+.tpl-layout-campus .tpl-header { border-bottom: 2px solid var(--tpl-primary); }
+.tpl-layout-campus .tpl-identity-card { border-bottom: 2px solid var(--tpl-primary); }
+.tpl-layout-campus .tpl-section-title { border: 0; color: var(--tpl-primary); letter-spacing: 0.03em; }
+.tpl-layout-campus .tpl-main > .tpl-section { border: 1px solid var(--tpl-primary-border); border-radius: 0.4rem; padding: 0.9rem 1rem; }
+.tpl-layout-campus .tpl-main > .tpl-section + .tpl-section { margin-top: 1rem; }
 .tpl-layout-single-column .tpl-section-title {
   font-weight: 800;
 }
@@ -1379,17 +1583,5 @@ const stats = computed(() => [
   .tpl-name-panel { border-right: 0; }
   .tpl-contact-grid { grid-column: 1 / -1; grid-row: 2; }
   .tpl-photo-slot { grid-column: 2; grid-row: 1; width: 4.6rem; height: 5.6rem; }
-  .tpl-layout-business .tpl-body-grid,
-  .tpl-layout-creative .tpl-body-grid,
-  .tpl-layout-modern-sidebar .tpl-body-grid {
-    grid-template-columns: 1fr;
-  }
-  .tpl-layout-business .tpl-sidebar,
-  .tpl-layout-creative .tpl-sidebar {
-    order: initial;
-    padding: 0;
-    border: 0;
-  }
 }
-/* 布局：单栏（默认，无需额外样式） */
 </style>

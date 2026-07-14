@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, computed, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  FileText, Settings, KanbanSquare, BarChart3, Sparkles, Command, Loader2,
+  FileText, Files, Settings, KanbanSquare, BarChart3, Sparkles, Command, Loader2,
   Mail, Heart, Calendar, GitBranch, Shield, Database,
   Wand2, FlaskConical, ClipboardList, MessageSquare,
 } from 'lucide-vue-next'
@@ -34,6 +34,7 @@ onUnmounted(() => {
 
 const navItems = [
   { name: 'workspace', label: '工作台', icon: FileText, path: '/' },
+  { name: 'resumes', label: '简历管理', icon: Files, path: '/resumes' },
   { name: 'Chat', label: 'AI 对话', icon: MessageSquare, path: '/chat' },
   { name: 'model', label: 'AI 设置', icon: Settings, path: '/model' },
   { name: 'tracking', label: '投递管理', icon: KanbanSquare, path: '/tracking' },

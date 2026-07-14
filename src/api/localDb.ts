@@ -6,10 +6,12 @@
 import type {
   Resume, Application, JobListing, ModelConfig, ApiKey, ApplicationStatus,
 } from '@/types'
+import { CURRENT_LOCAL_SCHEMA_VERSION, migrateLocalData } from '@/utils/localDataMaintenance'
 
 // ========== 存储键名 ==========
 export const STORAGE_KEYS = {
   resumes: 'resumepro_resumes',
+  currentResumeId: 'resumepro_current_resume_id',
   applications: 'resumepro_applications',
   reminders: 'resumepro_reminders',
   jobs: 'resumepro_jobs',
@@ -22,11 +24,14 @@ export const STORAGE_KEYS = {
   encryptedModelSecret: 'resumepro_encrypted_model_secret',
   suggestionUndo: 'resumepro_suggestion_undo',
   aiAudit: 'resumepro_ai_audit',
+  chatHistory: 'resumepro_chat_history',
+  workspaceDrafts: 'resumepro_workspace_drafts',
   autoBackups: 'resumepro_auto_backups',
   apiKeys: 'resumepro_api_keys',
   customizations: 'resumepro_customizations',
   abTests: 'resumepro_ab_tests',
   interviewReviews: 'resumepro_interview_reviews',
+  schemaVersion: 'resumepro_schema_version',
   initialized: 'resumepro_initialized',
 } as const
 
@@ -51,6 +56,23 @@ export function getItem<T>(key: string, defaultValue: T): T {
 /** 保存数据 */
 export function setItem(key: string, value: unknown): void {
   localStorage.setItem(key, JSON.stringify(value))
+}
+
+/** Upgrade localStorage values in place while preserving unknown user data. */
+export function migrateStoredData(): string[] {
+  const fromVersion = Number(localStorage.getItem(STORAGE_KEYS.schemaVersion) || 0)
+  if (fromVersion >= CURRENT_LOCAL_SCHEMA_VERSION) return []
+  const values: Record<string, string> = {}
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index)
+    if (!key?.startsWith('resumepro_')) continue
+    const value = localStorage.getItem(key)
+    if (value != null) values[key] = value
+  }
+  const migrated = migrateLocalData(values, fromVersion)
+  Object.entries(migrated.values).forEach(([key, value]) => localStorage.setItem(key, value))
+  localStorage.setItem(STORAGE_KEYS.schemaVersion, String(migrated.version))
+  return migrated.changes
 }
 
 /** 删除数据 */
@@ -112,6 +134,7 @@ function buildSampleApiKeys(): ApiKey[] {
  * 仅在 localStorage 中没有数据时写入，避免覆盖用户已有数据
  */
 export function initSampleData(): void {
+  migrateStoredData()
   // Remove records created by the old PDF-as-text importer before exposing them.
   const resumes = getItem<any[]>(STORAGE_KEYS.resumes, [])
   const cleanedResumes = resumes.filter((resume) => !String(resume?.content?.basicInfo?.name || '').trim().startsWith('%PDF-'))
@@ -119,11 +142,11 @@ export function initSampleData(): void {
   if (localStorage.getItem(STORAGE_KEYS.initialized) === 'true') {
     return
   }
-  setItem(STORAGE_KEYS.resumes, buildSampleResumes())
-  setItem(STORAGE_KEYS.applications, buildSampleApplications())
-  setItem(STORAGE_KEYS.jobs, buildSampleJobs())
-  setItem(STORAGE_KEYS.modelConfig, buildSampleModelConfig())
-  setItem(STORAGE_KEYS.apiKeys, buildSampleApiKeys())
+  if (!localStorage.getItem(STORAGE_KEYS.resumes)) setItem(STORAGE_KEYS.resumes, buildSampleResumes())
+  if (!localStorage.getItem(STORAGE_KEYS.applications)) setItem(STORAGE_KEYS.applications, buildSampleApplications())
+  if (!localStorage.getItem(STORAGE_KEYS.jobs)) setItem(STORAGE_KEYS.jobs, buildSampleJobs())
+  if (!localStorage.getItem(STORAGE_KEYS.modelConfig)) setItem(STORAGE_KEYS.modelConfig, buildSampleModelConfig())
+  if (!localStorage.getItem(STORAGE_KEYS.apiKeys)) setItem(STORAGE_KEYS.apiKeys, buildSampleApiKeys())
   localStorage.setItem(STORAGE_KEYS.initialized, 'true')
 }
 

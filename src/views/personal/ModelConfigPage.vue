@@ -12,8 +12,6 @@ const showAdvanced = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const fetchingModels = ref(false)
-const secretPassphrase = ref('')
-const secretStatus = ref('')
 
 const providers = [
   { id: 'openai', name: 'OpenAI', desc: 'GPT 系列模型', defaultBaseUrl: 'https://api.openai.com/v1' },
@@ -84,25 +82,12 @@ async function fetchModels() {
     await store.updateModelConfig(config.value)
     const models = await store.fetchModels(config.value.customEndpoint || config.value.baseUrl, config.value.apiKey, config.value.provider)
     if (!config.value.modelName && models.length) config.value.modelName = models[0]
+    await store.updateModelConfig(config.value)
   } finally {
     fetchingModels.value = false
   }
 }
 
-async function protectModelSecret() {
-  if (!config.value.apiKey?.trim() || !secretPassphrase.value) return
-  await store.protectModelSecret(config.value.apiKey, secretPassphrase.value)
-  secretStatus.value = '密钥已加密保存；刷新后需要输入保护口令才能使用。'
-  secretPassphrase.value = ''
-}
-
-async function unlockModelSecrets() {
-  if (!secretPassphrase.value) return
-  await store.unlockModelSecrets(secretPassphrase.value)
-  config.value.apiKey = store.modelConfig?.apiKey || ''
-  secretStatus.value = '密钥已在当前页面会话解锁。'
-  secretPassphrase.value = ''
-}
 </script>
 
 <template>
@@ -192,13 +177,7 @@ async function unlockModelSecrets() {
         </div>
         <div class="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
           <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-          <p>个人离线版会将密钥保存在当前浏览器本地。请只在受控设备使用；清除浏览器数据或执行本地数据重置后，密钥将丢失。</p>
-        </div>
-        <div class="rounded-md border border-teal-200 bg-teal-50 p-3">
-          <p class="text-xs font-medium text-teal-900">本地密钥保护</p>
-          <p class="mt-1 text-[10px] leading-5 text-teal-800">保护后 API 密钥以 AES-GCM 加密保存在当前浏览器；口令不会保存，刷新页面后需手动解锁。</p>
-          <div class="mt-2 flex flex-wrap gap-2"><input v-model="secretPassphrase" type="password" autocomplete="new-password" placeholder="设置或输入保护口令（至少 8 位）" class="min-w-52 flex-1 rounded border border-teal-200 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none" /><button class="rounded border border-teal-300 bg-white px-2 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100 disabled:opacity-50" :disabled="!config.apiKey?.trim() || secretPassphrase.length < 8" @click="protectModelSecret">加密保存</button><button class="rounded bg-teal-700 px-2 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50" :disabled="secretPassphrase.length < 8" @click="unlockModelSecrets">解锁密钥</button></div>
-          <p v-if="secretStatus" class="mt-2 text-[10px] text-teal-800">{{ secretStatus }}</p>
+          <p>个人离线版会将模型配置和 API 密钥保存在当前浏览器本地。点击“保存配置”完成保存后刷新页面会自动恢复，不需要重新填写。请只在自己的受控设备上使用；清除浏览器数据或执行本地数据重置后，配置和密钥将被移除。</p>
         </div>
       </div>
     </div>

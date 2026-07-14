@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { useAppStore } from '@/stores/app'
-import { renderMarkdown } from '@/utils/markdown'
+import { renderMarkdown, stripModelReasoning } from '@/utils/markdown'
 import {
-  MessageSquare, Send, Trash2, Loader2, Bot, User, AlertCircle, FileText,
+  MessageSquare, Send, Trash2, Loader2, Bot, User, AlertCircle, FileText, Square,
 } from 'lucide-vue-next'
 
 const store = useAppStore()
@@ -24,16 +24,12 @@ const visibleMessages = computed(() =>
   store.chatMessages.filter((m) => m.role !== 'system'),
 )
 
+function renderAssistantMessage(content: string) {
+  return renderMarkdown(stripModelReasoning(content))
+}
+
 // 是否可发送
-const isModelConfigured = computed(() => {
-  const config = store.modelConfig
-  return Boolean(
-    config?.apiKey.trim()
-    && config.modelName.trim()
-    && (config.customEndpoint || config.baseUrl).trim(),
-  )
-})
-const canSend = computed(() => input.value.trim().length > 0 && !store.chatLoading && isModelConfigured.value)
+const canSend = computed(() => input.value.trim().length > 0 && !store.chatLoading && store.isModelConfigured)
 
 // 发送消息
 async function handleSend() {
@@ -162,7 +158,7 @@ onMounted(() => {
                 ? 'bg-personal-700 text-white'
                 : 'bg-white border border-gray-200 text-gray-700'"
             >
-              <template v-if="msg.role === 'assistant'"><div class="chat-markdown" v-html="renderMarkdown(msg.content)" /></template>
+              <template v-if="msg.role === 'assistant'"><div class="chat-markdown" v-html="renderAssistantMessage(msg.content)" /></template>
               <template v-else>{{ msg.content }}</template>
             </div>
             <span class="mt-1 px-1 text-[10px] text-gray-400">{{ formatTime(msg.timestamp) }}</span>
@@ -191,7 +187,7 @@ onMounted(() => {
         <select
           v-model="selectedResumeId"
           class="flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-600 focus:border-personal-500 focus:outline-none"
-          :disabled="store.chatLoading || !isModelConfigured"
+          :disabled="store.chatLoading || !store.isModelConfigured"
         >
           <option value="">不关联简历</option>
           <option v-for="r in store.resumes" :key="r.id" :value="r.id">
@@ -201,9 +197,9 @@ onMounted(() => {
       </div>
 
       <!-- 未配置 API Key 提示 -->
-      <div v-if="!isModelConfigured" class="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5">
+      <div v-if="!store.isModelConfigured" class="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5">
         <AlertCircle class="h-3.5 w-3.5 shrink-0 text-amber-500" />
-        <span class="text-[11px] text-amber-700">尚未配置 API 密钥，请先到「AI 设置」填写后再使用对话功能</span>
+        <span class="text-[11px] text-amber-700">尚未完成模型配置，请先到「AI 设置」保存 Base URL、API 密钥和主模型</span>
       </div>
 
       <!-- 输入框 + 发送按钮 -->
@@ -213,17 +209,23 @@ onMounted(() => {
           rows="2"
           placeholder="输入消息，Enter 发送，Shift+Enter 换行..."
           class="flex-1 resize-none rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none disabled:bg-gray-50 disabled:text-gray-400"
-          :disabled="store.chatLoading || !isModelConfigured"
+          :disabled="store.chatLoading || !store.isModelConfigured"
           @keydown="handleKeydown"
         />
         <button
+          v-if="store.chatLoading"
+          class="flex items-center gap-1 rounded-md border border-red-200 px-4 py-2 text-xs font-medium text-red-600 transition hover:bg-red-50"
+          @click="store.cancelChatResponse()"
+        >
+          <Square class="h-3 w-3" /> 取消生成
+        </button>
+        <button
+          v-else
           class="flex items-center gap-1 rounded-md bg-personal-700 px-4 py-2 text-xs font-medium text-white transition hover:bg-personal-800 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="!canSend"
           @click="handleSend"
         >
-          <Loader2 v-if="store.chatLoading" class="h-3 w-3 animate-spin" />
-          <Send v-else class="h-3 w-3" />
-          {{ store.chatLoading ? '发送中' : '发送' }}
+          <Send class="h-3 w-3" /> 发送
         </button>
       </div>
     </div>

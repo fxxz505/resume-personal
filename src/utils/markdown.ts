@@ -7,6 +7,16 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
+/** Remove provider reasoning channels before they can be rendered as user-visible content. */
+export function stripModelReasoning(value: string): string {
+  return (value || '')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '')
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<analysis\b[^>]*>[\s\S]*?<\/analysis\s*>/gi, '')
+    .replace(/<analysis\b[^>]*>[\s\S]*$/gi, '')
+    .trim()
+}
+
 function renderInline(value: string): string {
   return value
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -16,7 +26,7 @@ function renderInline(value: string): string {
 
 /** Render the small Markdown subset AI replies use, after escaping all source HTML. */
 export function renderMarkdown(value: string): string {
-  const lines = escapeHtml(value || '').replace(/\r\n?/g, '\n').split('\n')
+  const lines = escapeHtml(stripModelReasoning(value)).replace(/\r\n?/g, '\n').split('\n')
   const output: string[] = []
   let listType: 'ul' | 'ol' | null = null
   let codeLanguage = ''
@@ -51,8 +61,9 @@ export function renderMarkdown(value: string): string {
     }
 
     const heading = line.match(/^(#{1,6})\s+(.+)$/)
-    const unordered = line.match(/^[-*+]\s+(.+)$/)
-    const ordered = line.match(/^\d+[.)]\s+(.+)$/)
+    // Chinese AI replies commonly omit the space after a list marker (for example, "1、内容").
+    const unordered = line.match(/^(?:[-*+]|[\u2022\u00B7])\s*(.+)$/)
+    const ordered = line.match(/^\d+[.)\u3001\uFF0E]\s*(.+)$/)
     if (heading) {
       closeList()
       const level = heading[1].length

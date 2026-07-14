@@ -19,13 +19,13 @@ import {
 import { buildAnalyticsContext } from '@/utils/analyticsContext'
 import { buildModelEndpoints, extractModelIds } from '@/utils/modelDiscovery'
 import { chooseWinner } from '@/utils/abTestMetrics'
-import { decryptLocalSecret, encryptLocalSecret, type EncryptedSecret } from '@/utils/localSecretVault'
 import { cleanLegacyExtensionField, cleanLegacyExtensionSalary, isExtensionSource } from '@/utils/jobPresentation'
 import { normalizeSuggestionSection } from '@/utils/suggestionTarget'
 import { isStorageQuotaError, retainRecentBackups } from '@/utils/autoBackup'
 import { extractResumeIdentity } from '@/utils/resumeIdentity'
 import { mergeResumeImportContent, parseResumeSections } from '@/utils/resumeSections'
 import { joinPdfTextItems } from '@/utils/resumePdfText'
+import { stripModelReasoning } from '@/utils/markdown'
 // 本地 pdfjs-dist 依赖（避免 CDN 依赖，提升可用性与隐私性）
 import * as pdfjsLib from 'pdfjs-dist'
 // 设置 worker 路径（Vite 推荐方式，构建时会自动处理）
@@ -33,9 +33,6 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mi
 
 // 启动时初始化示例数据（仅首次写入）
 initSampleData()
-
-// A decrypted provider key exists only for the current tab lifetime.
-let unlockedApiKey = ''
 
 // ========== 数据格式转换工具 ==========
 
@@ -131,8 +128,7 @@ function mapModelConfig(raw: any): ModelConfig {
     retryCount: raw.retryCount ?? 2,
     systemPrompt: raw.systemPrompt || '',
     customEndpoint: raw.customEndpoint || null,
-    // Keep legacy local keys usable until the user saves them through the protected flow.
-    apiKey: unlockedApiKey || raw.apiKey || '',
+    apiKey: raw.apiKey || '',
     baseUrl: raw.baseUrl || '',
   }
 }
@@ -202,12 +198,7 @@ export const resumeApi = {
     if (!extractedText || extractedText.startsWith('%PDF-')) {
       throw new ApiError(ErrorCodes.PARAM_INVALID, '未能识别该 PDF 的文字。请确认扫描件清晰、横向文字已旋转，并重试或通过快速创建录入。', 422)
     }
-    const config = mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
-    const canUseAiParser = Boolean(
-      config.apiKey.trim()
-      && config.modelName.trim()
-      && providerBaseUrl(config),
-    )
+    const canUseAiParser = isModelConfigComplete(getActiveModelConfig())
     // AI parsing is optional; a provider issue must not block local importing.
     const localContent = parseResumeSections(extractedText, parseResumeByRegex(extractedText))
     let content = localContent
@@ -445,7 +436,7 @@ function safeParseJSON(text: string): any {
  * unfinished browser-only paths from reaching any provider or reading a key.
  */
 export function hasApiKey(): boolean {
-  return Boolean(mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {})).apiKey.trim())
+  return isModelConfigComplete(getActiveModelConfig())
 }
 
 type LlmMessage = { role: 'system' | 'user' | 'assistant'; content: string }
@@ -453,6 +444,16 @@ type LlmOptions = { jsonMode?: boolean; maxTokens?: number; signal?: AbortSignal
 
 function providerBaseUrl(config: ModelConfig): string {
   return (config.customEndpoint || config.baseUrl || PROVIDER_BASE_URLS[config.provider] || '').trim().replace(/\/+$/, '')
+}
+
+/** Single source of truth used by every AI feature and readiness check. */
+export function getActiveModelConfig(): ModelConfig {
+  return mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
+}
+
+export function isModelConfigComplete(config: ModelConfig | null | undefined): boolean {
+  if (!config) return false
+  return Boolean(config.apiKey.trim() && config.modelName.trim() && providerBaseUrl(config))
 }
 
 function providerEndpoint(baseUrl: string, path: string): string {
@@ -478,7 +479,7 @@ export async function callLLM(
   options: LlmOptions = {},
 ): Promise<string> {
   throwIfAborted(options.signal)
-  const config = mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
+  const config = getActiveModelConfig()
   const apiKey = config.apiKey.trim()
   const baseUrl = providerBaseUrl(config)
   if (!apiKey || !baseUrl || !config.modelName.trim()) {
@@ -512,7 +513,7 @@ export async function callLLM(
       const payload = JSON.parse(body) as { content?: Array<{ type?: string; text?: string }> }
       const text = payload.content?.filter((item) => item.type === 'text').map((item) => item.text || '').join('') || ''
       if (!text) throw new ApiError(ErrorCodes.AI_UNAVAILABLE, '模型没有返回可读取的文本内容。', 502)
-      return text
+      return stripModelReasoning(text)
     }
 
     const response = await fetch(providerEndpoint(baseUrl, '/chat/completions'), {
@@ -534,7 +535,7 @@ export async function callLLM(
     const payload = JSON.parse(body) as { choices?: Array<{ message?: { content?: string } }> }
     const text = payload.choices?.[0]?.message?.content?.trim() || ''
     if (!text) throw new ApiError(ErrorCodes.AI_UNAVAILABLE, '模型没有返回可读取的文本内容。', 502)
-    return text
+    return stripModelReasoning(text)
   } catch (error) {
     if (error instanceof ApiError) throw error
     if (error instanceof DOMException && error.name === 'AbortError') throw error
@@ -701,24 +702,25 @@ function normalizeAiAnalysis(raw: any, fallback: AnalysisResult): AnalysisResult
   }
 }
 
+/** Reparse already extracted text without requiring the user to upload the file again. */
+export async function reparseResumeText(text: string, mode: 'local' | 'ai'): Promise<ResumeContent> {
+  const extractedText = cleanPdfText(text)
+  if (!extractedText) throw new ApiError(ErrorCodes.PARAM_INVALID, '没有可重新识别的简历文本。', 400)
+  const local = parseResumeSections(extractedText, parseResumeByRegex(extractedText))
+  if (mode === 'local') return local
+  return parseResumeSections(extractedText, mergeResumeImportContent(local, await parseResumeFromText(extractedText)))
+}
+
 export const aiApi = {
   /** 简历分析由服务端 AI 网关执行。 */
   async analyze(resumeId: string): Promise<ApiResponse<AnalysisResult>> {
     const resume = await resumeApi.getById(resumeId)
     const fallback = buildAnalysisResult(resume.data)
-    const config = mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
-    if (config.apiKey.trim() && config.modelName.trim() && providerBaseUrl(config)) {
-      try {
-        const raw = safeParseJSON(await callLLM([{
-          role: 'user',
-          content: `You are a Chinese resume consultant. Analyze this resume and return JSON only with this exact schema: {"overallScore":0,"dimensions":{"completeness":{"score":0,"issues":[]},"expression":{"score":0,"issues":[]},"keywords":{"score":0,"issues":[]},"format":{"score":0,"issues":[]}},"suggestions":[{"type":"structure","section":"basicInfo.summary","original":"","suggested":"","reason":"","severity":"high"}],"keywordMatch":{"matched":[],"missing":[],"matchRate":0}}. Use only verifiable details in the resume; do not invent achievements or metrics.\n\n${compressResumeForAI(resume.data)}`,
-        }], { jsonMode: true, maxTokens: 1800 }))
-        return { code: 0, message: 'success', data: normalizeAiAnalysis(raw, fallback), timestamp: Date.now() }
-      } catch {
-        // Local rule analysis remains available if the configured provider is unavailable.
-      }
-    }
-    return { code: 0, message: 'success', data: fallback, timestamp: Date.now() }
+    const raw = safeParseJSON(await callLLM([{
+      role: 'user',
+      content: `You are a Chinese resume consultant. Analyze this resume and return JSON only with this exact schema: {"overallScore":0,"dimensions":{"completeness":{"score":0,"issues":[]},"expression":{"score":0,"issues":[]},"keywords":{"score":0,"issues":[]},"format":{"score":0,"issues":[]}},"suggestions":[{"type":"structure","section":"basicInfo.summary","original":"","suggested":"","reason":"","severity":"high"}],"keywordMatch":{"matched":[],"missing":[],"matchRate":0}}. Use only verifiable details in the resume; do not invent achievements or metrics.\n\n${compressResumeForAI(resume.data)}`,
+    }], { jsonMode: true, maxTokens: 1800 }))
+    return { code: 0, message: 'success', data: normalizeAiAnalysis(raw, fallback), timestamp: Date.now() }
   },
 
   async applySuggestion(resumeId: string, suggestion: Suggestion): Promise<ApiResponse<Resume>> {
@@ -775,25 +777,33 @@ export const aiApi = {
     const source = content.trim()
     if (!source) throw new ApiError(ErrorCodes.PARAM_INVALID, '请输入需要优化的内容。', 400)
     const refinement = instruction?.trim() ? `\n\nUser refinement request: ${instruction.trim()}` : ''
-    const rewritten = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。请重写以下${section || '简历'}内容，使其准确、简洁、以行动和可验证成果为中心。不要编造公司、数据、奖项或经历；信息不足时保留原意并提示可补充方向。只返回可直接使用的正文，不要标题、解释或 Markdown。${refinement}\n\n${source}` }], { maxTokens: 1000 })
+    const listFormat = /项目|工作|经历|描述|成果/.test(section)
+      ? '必须分点列出：使用 2-5 行，每行以“- ”开头；每行只表达一项职责、技术动作或可验证结果。'
+      : '如内容包含多项事实，请分点列出；否则保留一段简洁的正文。'
+    const implementationFormat = /项目|工作|经历|描述|成果/.test(section)
+      ? '每条按“技术/方法 + 实现功能 + 个人贡献或结果”组织；必须使用原文或已知事实中的技术名说明如何实现功能。'
+      : ''
+    const rewritten = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。目标是美化简历：只修改下面指定的${section || '简历'}字段，让表达更职业、紧凑、统一且有重点；使用强行动动词，先写贡献再写方法，突出已有技术与成果。必须覆盖原文中的全部职责、技术、业务模块和成果；只允许重组、润色和拆分，不能删除任何原有信息。不要改写为泛泛建议，也不要返回说明。不要编造公司、数据、奖项、技能或经历；无法确认的数据不要补充。${listFormat}${implementationFormat} 只返回可直接写入简历的正文，不要标题、解释、思考过程或 Markdown 代码块。${refinement}\n\n原字段内容：\n${source}` }], { maxTokens: 1000 })
     return { code: 0, message: 'success', data: { rewritten: rewritten.trim() }, timestamp: Date.now() }
   },
 
   /** 段落扩写 — 有 API Key 时调用 LLM，否则降级到模板 */
-  async expandSection(resumeId: string, section: string, content: string): Promise<ApiResponse<{ expanded: string }>> {
+  async expandSection(resumeId: string, section: string, content: string, instruction?: string): Promise<ApiResponse<{ expanded: string }>> {
     void resumeId
     const source = content.trim()
     if (!source) throw new ApiError(ErrorCodes.PARAM_INVALID, '请输入需要扩写的内容。', 400)
-    const expanded = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。请扩写以下${section || '简历'}内容，补全背景、职责、方法和结果的表达框架。不得虚构量化数据、公司、项目或奖项；缺失事实请用“可补充”提示。只返回可直接编辑的正文，不要标题、解释或 Markdown。\n\n${source}` }], { maxTokens: 1200 })
+    const refinement = instruction?.trim() ? `\n\n用户补充要求：${instruction.trim()}` : ''
+    const expanded = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。请扩写以下${section || '简历'}内容，补全背景、职责、方法和结果的表达框架。不得虚构量化数据、公司、项目或奖项；缺失事实请用“可补充”提示。只返回可直接编辑的正文，不要标题、解释或 Markdown。${refinement}\n\n${source}` }], { maxTokens: 1200 })
     return { code: 0, message: 'success', data: { expanded: expanded.trim() }, timestamp: Date.now() }
   },
 
   /** 段落缩写 */
-  async compressSection(resumeId: string, section: string, content: string): Promise<ApiResponse<{ compressed: string }>> {
+  async compressSection(resumeId: string, section: string, content: string, instruction?: string): Promise<ApiResponse<{ compressed: string }>> {
     void resumeId
     const source = content.trim()
     if (!source) throw new ApiError(ErrorCodes.PARAM_INVALID, '请输入需要精简的内容。', 400)
-    const compressed = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。请将以下${section || '简历'}内容精简为清晰、专业且不丢失关键事实的表达。不得添加任何事实、数据或经历。只返回精简后的正文，不要标题、解释或 Markdown。\n\n${source}` }], { maxTokens: 800 })
+    const refinement = instruction?.trim() ? `\n\n用户补充要求：${instruction.trim()}` : ''
+    const compressed = await callLLM([{ role: 'user', content: `你是一名中文简历顾问。请将以下${section || '简历'}内容精简为清晰、专业且不丢失关键事实的表达。不得添加任何事实、数据或经历。只返回精简后的正文，不要标题、解释或 Markdown。${refinement}\n\n${source}` }], { maxTokens: 800 })
     return { code: 0, message: 'success', data: { compressed: compressed.trim() }, timestamp: Date.now() }
   },
 
@@ -830,13 +840,13 @@ export const aiApi = {
         content: `The user selected this resume as context. Give practical Chinese resume and interview advice based only on its provided information.\n\n${JSON.stringify(mapResume(resumeContext).content)}`,
       })
     }
-    const conversationHistory = getItem<Array<{ role: 'user' | 'assistant'; content: string }>>('resumepro_chat_history', [])
+    const conversationHistory = getItem<Array<{ role: 'user' | 'assistant'; content: string }>>(STORAGE_KEYS.chatHistory, [])
       .slice(-8)
       .map(item => ({ role: item.role, content: item.content } as LlmMessage))
     messages.push(...conversationHistory, { role: 'user', content: message.slice(0, 6000) })
 
     const content = await callLLM(messages, { maxTokens: 1600, signal })
-    setItem('resumepro_chat_history', [...conversationHistory, { role: 'user', content: message.slice(0, 6000) }, { role: 'assistant', content }].slice(-12))
+    setItem(STORAGE_KEYS.chatHistory, [...conversationHistory, { role: 'user', content: message.slice(0, 6000) }, { role: 'assistant', content }].slice(-12))
     recordAiAudit('chat', { resumeId: resumeId || null, inputLength: message.length, outputLength: content.length })
     throwIfAborted(signal)
     onEvent('delta', { content })
@@ -844,14 +854,14 @@ export const aiApi = {
   },
 
   async getConversation(id: string): Promise<ApiResponse<{ id: number; messages: Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }> }>> {
-    const messages = getItem<Array<{ role: 'user' | 'assistant'; content: string }>>('resumepro_chat_history', [])
+    const messages = getItem<Array<{ role: 'user' | 'assistant'; content: string }>>(STORAGE_KEYS.chatHistory, [])
       .map(message => ({ ...message, createdAt: new Date().toISOString() }))
     return { code: 0, message: 'success', data: { id: Number(id) || 0, messages }, timestamp: Date.now() }
   },
 
   async deleteConversation(id: string): Promise<ApiResponse<null>> {
     void id
-    setItem('resumepro_chat_history', [])
+    setItem(STORAGE_KEYS.chatHistory, [])
     return { code: 0, message: 'success', data: null, timestamp: Date.now() }
   },
 
@@ -999,42 +1009,14 @@ export const modelConfigApi = {
   /** 更新模型配置 */
   async update(config: Partial<ModelConfig>): Promise<ApiResponse<{ configId: string; updatedAt: string }>> {
     const current = getItem<any>(STORAGE_KEYS.modelConfig, {})
-    const { apiKey: _apiKey, ...safeConfig } = config
-    setItem(STORAGE_KEYS.modelConfig, { ...current, ...safeConfig, apiKey: '' })
-    if (typeof config.apiKey === 'string') unlockedApiKey = config.apiKey.trim()
+    const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : current.apiKey
+    setItem(STORAGE_KEYS.modelConfig, { ...current, ...config, apiKey })
     return { code: 0, message: 'success', data: { configId: 'local', updatedAt: new Date().toISOString() }, timestamp: Date.now() }
-  },
-
-  async protectModelSecret(apiKey: string, passphrase: string): Promise<ApiResponse<{ protected: true }>> {
-    const secret = apiKey.trim()
-    if (!secret) throw new ApiError(ErrorCodes.PARAM_INVALID, '请先填写 API 密钥。', 400)
-    const encrypted = await encryptLocalSecret(secret, passphrase)
-    setItem(STORAGE_KEYS.encryptedModelSecret, encrypted)
-    const current = getItem<any>(STORAGE_KEYS.modelConfig, {})
-    setItem(STORAGE_KEYS.modelConfig, { ...current, apiKey: '' })
-    unlockedApiKey = secret
-    return { code: 0, message: 'success', data: { protected: true }, timestamp: Date.now() }
-  },
-
-  async unlockModelSecrets(passphrase: string): Promise<ApiResponse<{ unlocked: true }>> {
-    const encrypted = getItem<EncryptedSecret | null>(STORAGE_KEYS.encryptedModelSecret, null)
-    if (!encrypted) throw new ApiError(ErrorCodes.NOT_FOUND, '尚未设置本地密钥保护。', 404)
-    unlockedApiKey = await decryptLocalSecret(encrypted, passphrase)
-    return { code: 0, message: 'success', data: { unlocked: true }, timestamp: Date.now() }
-  },
-
-  async clearUnlockedModelSecret(): Promise<ApiResponse<null>> {
-    unlockedApiKey = ''
-    return { code: 0, message: 'success', data: null, timestamp: Date.now() }
-  },
-
-  async hasProtectedModelSecret(): Promise<ApiResponse<boolean>> {
-    return { code: 0, message: 'success', data: Boolean(getItem(STORAGE_KEYS.encryptedModelSecret, null)), timestamp: Date.now() }
   },
 
   /** 测试模型连接（有 API Key 时真实调用 LLM，否则返回未配置） */
   async test(): Promise<ApiResponse<{ success: boolean; latency: number; model: string }>> {
-    const config = mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
+    const config = getActiveModelConfig()
     const startedAt = performance.now()
     const models = await this.listModels(providerBaseUrl(config), config.apiKey, config.provider)
     return { code: 0, message: 'success', data: { success: true, latency: Math.round(performance.now() - startedAt), model: models.data[0] || config.modelName }, timestamp: Date.now() }
@@ -1404,8 +1386,22 @@ export const coverLetterApi = {
   }): Promise<ApiResponse<CoverLetter>> {
     const resume = getItem<any[]>(STORAGE_KEYS.resumes, []).find(item => String(item.id) === String(params.resumeId))
     if (!resume) throw new ApiError(ErrorCodes.NOT_FOUND, '简历不存在', 404)
+    const mappedResume = mapResume(resume)
+    const prompt = `你是一名中文求职信顾问。请根据候选人的真实简历和目标岗位生成一封可直接编辑的中文求职信。
+
+硬性要求：
+1. 不得虚构公司、项目、技能、奖项、数据或工作年限。
+2. 突出与目标岗位直接相关的真实经历与技能。
+3. 正文控制在 350 至 650 字，不要 Markdown，不要标题和解释。
+4. 语气要求：${params.tone || 'professional'}。
+
+候选人简历：${JSON.stringify(mappedResume.content)}
+目标公司：${params.companyName}
+目标岗位：${params.position}
+岗位描述：${params.jobDescription || '未提供'}`
+    const content = (await callLLM([{ role: 'user', content: prompt }], { maxTokens: 1200 })).trim()
     const now = new Date().toISOString()
-    const letter = mapCoverLetter({ id: genId(), title: `${params.companyName}-${params.position}-求职信`, ...params, tone: params.tone || 'professional', content: buildCoverLetter(mapResume(resume), params.companyName, params.position, params.jobDescription || '', params.tone || 'professional'), createdAt: now, updatedAt: now })
+    const letter = mapCoverLetter({ id: genId(), title: `${params.companyName}-${params.position}-求职信`, ...params, tone: params.tone || 'professional', content, createdAt: now, updatedAt: now })
     const list = getItem<any[]>(STORAGE_KEYS.coverLetters, [])
     list.unshift(letter)
     setItem(STORAGE_KEYS.coverLetters, list)
@@ -1445,9 +1441,9 @@ const BUILTIN_TEMPLATES: ResumeTemplate[] = [
   {
     id: 'tpl-business-classic',
     name: '商务经典',
-    description: '适合金融/咨询/管理岗，双栏布局稳重专业',
+    description: '适合金融/咨询/管理岗，单栏排版稳重专业',
     category: 'business',
-    config: { primaryColor: '#1e293b', fontFamily: 'Georgia', layout: 'two-column', headerStyle: 'centered', showPhoto: true, showSkillsBar: false },
+    config: { primaryColor: '#1e293b', fontFamily: 'Georgia', layout: 'single-column', headerStyle: 'centered', showPhoto: true, showSkillsBar: false },
     isBuiltIn: true,
     downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
   },
@@ -1456,7 +1452,7 @@ const BUILTIN_TEMPLATES: ResumeTemplate[] = [
     name: '创意横幅',
     description: '适合设计/市场岗，横幅头部彰显个性',
     category: 'creative',
-    config: { primaryColor: '#7c3aed', fontFamily: 'Inter', layout: 'sidebar', headerStyle: 'banner', showPhoto: true, showSkillsBar: false },
+    config: { primaryColor: '#7c3aed', fontFamily: 'Inter', layout: 'single-column', headerStyle: 'banner', showPhoto: true, showSkillsBar: false },
     isBuiltIn: true,
     downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
   },
@@ -1489,10 +1485,10 @@ const BUILTIN_TEMPLATES: ResumeTemplate[] = [
   },
   {
     id: 'tpl-modern-sidebar',
-    name: '现代双栏',
-    description: '联系信息与能力集中在侧栏，主栏按倒序突出经历和项目。',
+    name: '现代清晰',
+    description: '单栏阅读顺序清晰，使用现代分隔线突出经历、项目与能力。',
     category: 'tech',
-    config: { primaryColor: '#0f766e', fontFamily: 'system-ui', layout: 'sidebar', headerStyle: 'left', showPhoto: false, showSkillsBar: false },
+    config: { primaryColor: '#0f766e', fontFamily: 'system-ui', layout: 'single-column', headerStyle: 'left', showPhoto: false, showSkillsBar: false },
     isBuiltIn: true,
     downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
   },
@@ -1502,6 +1498,42 @@ const BUILTIN_TEMPLATES: ResumeTemplate[] = [
     description: '用细线连接教育、工作和项目时间节点，适合有连续经验的求职者。',
     category: 'business',
     config: { primaryColor: '#7c2d12', fontFamily: 'Georgia, serif', layout: 'single-column', headerStyle: 'left', showPhoto: false, showSkillsBar: false },
+    isBuiltIn: true,
+    downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
+  },
+  {
+    id: 'tpl-executive-formal',
+    name: '行政正式',
+    description: '适合行政、人事与公共事务岗位，标题层级清楚、信息呈现克制。',
+    category: 'business',
+    config: { primaryColor: '#334155', fontFamily: 'Georgia, serif', layout: 'single-column', headerStyle: 'centered', showPhoto: true, showSkillsBar: false },
+    isBuiltIn: true,
+    downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
+  },
+  {
+    id: 'tpl-consulting-brief',
+    name: '咨询报告',
+    description: '适合咨询、运营和策略岗位，以清晰分隔与重点摘要突出项目结论。',
+    category: 'business',
+    config: { primaryColor: '#0f4c5c', fontFamily: 'Arial, sans-serif', layout: 'single-column', headerStyle: 'left', showPhoto: false, showSkillsBar: false },
+    isBuiltIn: true,
+    downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
+  },
+  {
+    id: 'tpl-product-editorial',
+    name: '产品编辑',
+    description: '适合产品、设计和内容岗位，用醒目的章节节奏展示项目与作品。',
+    category: 'creative',
+    config: { primaryColor: '#9a3412', fontFamily: 'system-ui, sans-serif', layout: 'single-column', headerStyle: 'banner', showPhoto: true, showSkillsBar: false },
+    isBuiltIn: true,
+    downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
+  },
+  {
+    id: 'tpl-campus-fresh',
+    name: '校园清新',
+    description: '适合应届生与实习求职，强调教育背景、项目实践和技能信息。',
+    category: 'minimal',
+    config: { primaryColor: '#0369a1', fontFamily: 'system-ui, sans-serif', layout: 'single-column', headerStyle: 'left', showPhoto: true, showSkillsBar: false },
     isBuiltIn: true,
     downloads: 0, rating: 0, createdAt: '2025-01-01T00:00:00Z',
   },
@@ -2013,17 +2045,8 @@ export const customizationApi = {
     if (!resume) throw new ApiError(ErrorCodes.NOT_FOUND, '简历不存在', 404)
     const mappedResume = mapResume(resume)
 
-    let content: Resume['content']
-    let summary: string
-    let matched: string[]
-    let missing: string[]
-    let matchScore: number
-    let coverLetter: string
-
-    if (hasApiKey()) {
-      // 有 API Key 时调用 LLM 定制化
-      const resumeContext = compressResumeForAI(mappedResume)
-      const prompt = `根据以下 JD 定制化简历，返回 JSON：
+    const resumeContext = compressResumeForAI(mappedResume)
+    const prompt = `根据以下 JD 定制化简历，返回 JSON：
 {
   "customizedSummary": "针对该岗位的 50 字个人简介",
   "matchedKeywords": ["匹配的技能1", "技能2"],
@@ -2040,28 +2063,15 @@ ${resumeContext}
 岗位 JD：${jobDescription}
 
 要求：只返回 JSON，不要解释。`
-
-      const result = await callLLM([{ role: 'user', content: prompt }], { jsonMode: true })
-      const parsed = safeParseJSON(result)
-      // 保留原简历结构，只更新 summary
-      content = JSON.parse(JSON.stringify(mappedResume.content))
-      content.basicInfo.summary = parsed.customizedSummary || mappedResume.content.basicInfo.summary
-      summary = parsed.customizedSummary || ''
-      matched = parsed.matchedKeywords || []
-      missing = parsed.missingKeywords || []
-      matchScore = parsed.matchScore ?? 0
-      coverLetter = parsed.coverLetter || ''
-    } else {
-      // 无 API Key 时降级到关键词重排
-      await delay(800)
-      const result = generateCustomizedContent(mappedResume, jobDescription, targetCompany, targetPosition)
-      content = result.content
-      summary = result.summary
-      matched = result.matched
-      missing = result.missing
-      matchScore = result.matchScore
-      coverLetter = result.coverLetter
-    }
+    const result = await callLLM([{ role: 'user', content: prompt }], { jsonMode: true })
+    const parsed = safeParseJSON(result)
+    const content = JSON.parse(JSON.stringify(mappedResume.content)) as Resume['content']
+    content.basicInfo.summary = parsed.customizedSummary || mappedResume.content.basicInfo.summary
+    const summary = parsed.customizedSummary || ''
+    const matched = Array.isArray(parsed.matchedKeywords) ? parsed.matchedKeywords : []
+    const missing = Array.isArray(parsed.missingKeywords) ? parsed.missingKeywords : []
+    const matchScore = Number(parsed.matchScore) || 0
+    const coverLetter = parsed.coverLetter || ''
 
     const customization: ResumeCustomization = {
       id: genId(), sourceResumeId, targetCompany, targetPosition, jobDescription,
@@ -2299,13 +2309,10 @@ export const reviewApi = {
     const review = list.find((r) => String(r.id) === String(reviewId))
     if (!review) throw new ApiError(ErrorCodes.NOT_FOUND, '复盘记录不存在', 404)
 
-    // 有 API Key 时调用 LLM 分析
-    if (hasApiKey()) {
-      try {
-        const reviewText = review.questions.map((q, i) =>
+    const reviewText = review.questions.map((q, i) =>
           `Q${i + 1}: ${q.question}\n我的回答: ${q.myAnswer}\n自评: ${q.selfScore}分\n面试官反应: ${q.interviewerReaction || '未知'}`
         ).join('\n\n')
-        const prompt = `作为面试教练，分析以下面试复盘记录，返回 JSON 格式：
+    const prompt = `作为面试教练，分析以下面试复盘记录，返回 JSON 格式：
 {"strengths":["亮点1",...],"weaknesses":["不足1",...],"suggestions":["建议1",...],"missedPoints":["遗漏点1",...]}
 
 面试信息：${review.company} ${review.position} 第${review.round}轮 ${review.roundName}
@@ -2314,42 +2321,19 @@ export const reviewApi = {
 
 问答记录：
 ${reviewText}`.trim()
-        const result = await callLLM([{ role: 'user', content: prompt }], { jsonMode: true })
-        const parsed = safeParseJSON(result)
-        return {
-          code: 0,
-          message: 'success',
-          data: {
-            strengths: parsed.strengths || [],
-            weaknesses: parsed.weaknesses || [],
-            suggestions: parsed.suggestions || [],
-            missedPoints: parsed.missedPoints || [],
-          },
-          timestamp: Date.now(),
-        }
-      } catch (e) {
-        // LLM 失败降级到规则
-      }
+    const result = await callLLM([{ role: 'user', content: prompt }], { jsonMode: true })
+    const parsed = safeParseJSON(result)
+    return {
+      code: 0,
+      message: 'success',
+      data: {
+        strengths: Array.isArray(parsed.strengths) ? parsed.strengths : [],
+        weaknesses: Array.isArray(parsed.weaknesses) ? parsed.weaknesses : [],
+        suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
+        missedPoints: Array.isArray(parsed.missedPoints) ? parsed.missedPoints : [],
+      },
+      timestamp: Date.now(),
     }
-
-    // 无 Key 或 LLM 失败时：原有规则逻辑
-    await delay(600)
-    const strengths: string[] = []
-    const weaknesses: string[] = []
-    const suggestions: string[] = []
-    const missedPoints: string[] = []
-    review.questions.forEach((q) => {
-      if (q.selfScore >= 4) strengths.push(`"${q.question.slice(0, 20)}..." 回答出色`)
-      if (q.selfScore <= 2) {
-        weaknesses.push(`"${q.question.slice(0, 20)}..." 回答欠佳`)
-        if (q.improvement) suggestions.push(q.improvement)
-      }
-      if (q.interviewerReaction === 'negative') weaknesses.push(`"${q.question.slice(0, 20)}..." 面试官反应不佳`)
-      if (q.myAnswer.length < 50) missedPoints.push(`"${q.question.slice(0, 20)}..." 回答过于简短，可补充细节`)
-    })
-    if (review.overallRating <= 2) suggestions.push('整体表现有待提升，建议针对薄弱环节专项练习')
-    if (review.questions.length === 0) suggestions.push('建议面试后尽快记录问题，避免遗忘')
-    return { code: 0, message: 'success', data: { strengths, weaknesses, suggestions, missedPoints }, timestamp: Date.now() }
   },
 }
 
