@@ -9,7 +9,7 @@ const router = createRouter({
       children: [
         { path: '', name: 'workspace', component: () => import('@/views/personal/WorkspacePage.vue') },
         { path: 'quick-create', name: 'quick-create', component: () => import('@/views/personal/QuickCreateResumePage.vue') },
-        { path: 'chat', name: 'Chat', component: () => import('@/views/personal/ChatPage.vue'), meta: { title: 'AI 瀵硅瘽' } },
+        { path: 'chat', name: 'Chat', component: () => import('@/views/personal/ChatPage.vue'), meta: { title: 'AI 对话' } },
         { path: 'model', name: 'model', component: () => import('@/views/personal/ModelConfigPage.vue') },
         { path: 'tracking', name: 'tracking', component: () => import('@/views/personal/TrackingPage.vue') },
         { path: 'interview', name: 'interview', component: () => import('@/views/personal/InterviewPage.vue') },

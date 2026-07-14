@@ -1,9 +1,9 @@
 {
   "name": "resume-personal",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
-  "description": "简历优化工作台 - 个人版（AI 简历优化、投递追踪、职位筛选、数据看板）",
+  "description": "ResumePro 个人本地版：简历创建与导入、字段级 AI 优化、职位收藏、投递追踪和面试复盘",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",

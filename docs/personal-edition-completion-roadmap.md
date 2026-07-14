@@ -1,4 +1,6 @@
-# ResumePro Personal Edition Completion Roadmap
+# ResumePro Personal Edition Completion Roadmap（历史规划）
+
+> 本文档记录早期阶段的规划与差距分析，部分内容已经实现、取消或改变方向。当前状态请以 [功能状态](feature-status.md) 为准。
 
 ## 1. Purpose and scope
 
