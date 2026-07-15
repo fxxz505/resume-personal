@@ -29,7 +29,10 @@ export interface ResumeContent {
   }
   certifications?: string[]
   languages?: string[]
+  sectionOrder?: ResumeSectionKey[]
 }
+
+export type ResumeSectionKey = 'education' | 'experience' | 'projects' | 'skills'
 
 export interface EducationItem {
   school: string

@@ -180,7 +180,16 @@ export const useAppStore = defineStore('app', () => {
     return resume
   }
 
-  async function expandQuickProject(input: { topic: string; targetPosition: string; skills: string[] }) {
+  async function expandQuickProject(input: {
+    topic: string
+    targetPosition: string
+    skills: string[]
+    projectRole: string
+    projectBackground: string
+    projectContribution: string
+    projectTechStack: string
+    projectResult: string
+  }) {
     const res = await api.ai.expandQuickProject(input)
     return res.data
   }

@@ -5,9 +5,9 @@ import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import {
   FileText, Plus, Sparkles, Save, Wand2, Code2, Eye, Download, Upload,
-  Check, X, Lightbulb, Clock, Loader2, Trash2, Undo2, Redo2, GitCompare, Copy, AlertTriangle
+  Check, X, Lightbulb, Clock, Loader2, Trash2, Undo2, Redo2, GitCompare, Copy, AlertTriangle, ArrowUp, ArrowDown, RotateCcw
 } from 'lucide-vue-next'
-import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent } from '@/types'
+import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent, ResumeSectionKey } from '@/types'
 import { api, extractTextWithOcr, reparseResumeText } from '@/api'
 import { downloadResumePdf, printPreviewAsPdf } from '@/utils/resumePdf'
 import { getSuggestionTargetLabel, normalizeSuggestionSection } from '@/utils/suggestionTarget'
@@ -104,7 +104,16 @@ const defaultContent = () => ({
   skills: { technical: [] as string[], soft: [] as string[] },
   certifications: [] as string[],
   languages: [] as string[],
+  sectionOrder: ['education', 'experience', 'projects', 'skills'] as ResumeSectionKey[],
 })
+
+const defaultSectionOrder: ResumeSectionKey[] = ['education', 'experience', 'projects', 'skills']
+const sectionLabels: Record<ResumeSectionKey, string> = {
+  education: '教育背景',
+  experience: '工作经历',
+  projects: '项目经历',
+  skills: '技能与证书',
+}
 
 const editContent = ref<any>(defaultContent())
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
@@ -131,7 +140,29 @@ function mergeContent(content: any): any {
     skills: content.skills || base.skills,
     certifications: Array.isArray(content.certifications) ? content.certifications : base.certifications,
     languages: Array.isArray(content.languages) ? content.languages : base.languages,
+    sectionOrder: normalizeSectionOrder(content.sectionOrder),
   }
+}
+
+function normalizeSectionOrder(value: unknown): ResumeSectionKey[] {
+  const items = Array.isArray(value) ? value.filter((item): item is ResumeSectionKey => defaultSectionOrder.includes(item as ResumeSectionKey)) : []
+  return [...items, ...defaultSectionOrder.filter(item => !items.includes(item))]
+}
+
+const orderedPreviewSections = computed(() => normalizeSectionOrder(editContent.value.sectionOrder))
+
+function movePreviewSection(section: ResumeSectionKey, direction: -1 | 1) {
+  const order = normalizeSectionOrder(editContent.value.sectionOrder)
+  const currentIndex = order.indexOf(section)
+  const nextIndex = currentIndex + direction
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= order.length) return
+  ;[order[currentIndex], order[nextIndex]] = [order[nextIndex], order[currentIndex]]
+  editContent.value.sectionOrder = order
+}
+
+function restoreDefaultSectionOrder() {
+  editContent.value.sectionOrder = [...defaultSectionOrder]
+  toast.success('已恢复默认区块顺序')
 }
 
 function normalizeMonth(value: unknown) {
@@ -920,6 +951,12 @@ const stats = computed(() => [
         <!-- 编辑模式 -->
         <div v-else-if="activeTab === 'edit'" class="mx-auto max-w-3xl p-6 font-mono">
           <div v-if="recoveredDraft" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
+          <div class="mb-6 rounded-lg border border-personal-100 bg-personal-50/50 p-4 font-sans">
+            <div class="flex items-center justify-between gap-3"><div><h3 class="text-sm font-semibold text-gray-800">简历区块顺序</h3><p class="mt-1 text-xs text-gray-500">调整后会同步预览和 PDF 导出；点击保存后长期保留。</p></div><button class="inline-flex shrink-0 items-center gap-1 rounded-md border border-personal-200 bg-white px-2 py-1.5 text-xs text-personal-700 hover:bg-personal-50" @click="restoreDefaultSectionOrder"><RotateCcw class="h-3.5 w-3.5" /> 恢复默认</button></div>
+            <ol class="mt-3 space-y-1.5" aria-label="简历区块顺序">
+              <li v-for="(section, index) in orderedPreviewSections" :key="section" class="flex items-center justify-between rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700"><span><span class="mr-2 text-xs text-gray-400">{{ index + 1 }}</span>{{ sectionLabels[section] }}</span><span class="flex gap-1"><button class="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" :disabled="index === 0" :aria-label="`上移${sectionLabels[section]}`" @click="movePreviewSection(section, -1)"><ArrowUp class="h-3.5 w-3.5" /></button><button class="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" :disabled="index === orderedPreviewSections.length - 1" :aria-label="`下移${sectionLabels[section]}`" @click="movePreviewSection(section, 1)"><ArrowDown class="h-3.5 w-3.5" /></button></span></li>
+            </ol>
+          </div>
           <!-- 基本信息 -->
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
@@ -1133,8 +1170,9 @@ const stats = computed(() => [
           <!-- 正文统一使用单栏，确保打印和 ATS 阅读顺序稳定。 -->
           <div class="tpl-body">
             <div class="tpl-main">
+              <template v-for="section in orderedPreviewSections" :key="section">
               <!-- 教育背景 -->
-              <div v-if="editContent.education.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'education' && editContent.education.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">教育背景</h2>
                 <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3">
                   <div class="flex items-center justify-between">
@@ -1150,7 +1188,7 @@ const stats = computed(() => [
               </div>
 
               <!-- 工作经历 -->
-              <div v-if="editContent.experience.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'experience' && editContent.experience.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">工作经历</h2>
                 <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-4">
                   <div class="flex items-center justify-between">
@@ -1164,7 +1202,7 @@ const stats = computed(() => [
               </div>
 
               <!-- 项目经历 -->
-              <div v-if="editContent.projects.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'projects' && editContent.projects.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">项目经历</h2>
                 <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-4">
                   <div class="flex items-center justify-between">
@@ -1178,22 +1216,22 @@ const stats = computed(() => [
                   <ul v-if="proj.result" class="mt-1 space-y-1 text-sm tpl-text-primary"><li v-for="(point, pointIndex) in splitResumePoints(proj.result)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li></ul>
                 </div>
               </div>
-            </div>
-
-          </div>
-
-          <div v-if="editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0 || editContent.certifications?.length || editContent.languages?.length" class="mt-6 tpl-section">
-            <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
-            <div class="tpl-skill-groups">
-              <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
-              <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
-              <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
-              <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
-              <div v-if="editContent.certifications?.length || editContent.languages?.length" class="mt-4 space-y-2 text-sm text-gray-600">
-                <p v-if="editContent.certifications?.length"><span class="font-medium text-gray-700">证书：</span>{{ editContent.certifications.join('、') }}</p>
-                <p v-if="editContent.languages?.length"><span class="font-medium text-gray-700">语言能力：</span>{{ editContent.languages.join('、') }}</p>
+              <div v-if="section === 'skills' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0 || editContent.certifications?.length || editContent.languages?.length)" class="mt-6 tpl-section">
+                <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
+                <div class="tpl-skill-groups">
+                  <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
+                  <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
+                  <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
+                  <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
+                  <div v-if="editContent.certifications?.length || editContent.languages?.length" class="mt-4 space-y-2 text-sm text-gray-600">
+                    <p v-if="editContent.certifications?.length"><span class="font-medium text-gray-700">证书：</span>{{ editContent.certifications.join('、') }}</p>
+                    <p v-if="editContent.languages?.length"><span class="font-medium text-gray-700">语言能力：</span>{{ editContent.languages.join('、') }}</p>
+                  </div>
+                </div>
               </div>
+              </template>
             </div>
+
           </div>
 
           <!-- 空简历提示 -->

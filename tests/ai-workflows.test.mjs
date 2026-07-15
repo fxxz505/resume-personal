@@ -103,6 +103,15 @@ for (const path of ['/interview-questions', '/offers']) {
 
 assert.match(routes, /path: 'quick-create'/, 'quick resume creation must have its own route')
 assert.match(quickCreatePage, /@click="expandProjectWithAi"/, 'AI project expansion must require an explicit user click')
+const quickProjectExpansion = quickCreatePage.slice(quickCreatePage.indexOf('async function expandProjectWithAi()'), quickCreatePage.indexOf('function buildContent()'))
+const quickProjectApi = aiApi.slice(aiApi.indexOf('async expandQuickProject('), aiApi.indexOf('async uploadPdf('))
+for (const field of ['projectRole', 'projectBackground', 'projectContribution', 'projectTechStack', 'projectResult']) {
+  assert.match(quickProjectExpansion, new RegExp(`${field}:\\s*form\\.${field}`), `AI project expansion must forward ${field} from the questionnaire`)
+  assert.match(quickProjectApi, new RegExp(`${field}\\??:\\s*(string|string\\[\\])`), `AI project API must accept ${field}`)
+  assert.match(quickProjectApi, new RegExp(field), `AI project prompt must cover ${field}`)
+}
+assert.doesNotMatch(quickProjectExpansion, /projectLink:\s*form\.projectLink/, 'AI project expansion must not forward the project link')
+assert.match(quickProjectApi, /techStack/, 'AI project expansion must retain the technical stack in the editable project draft')
 assert.match(quickCreatePage, /createQuickResume/, 'quick resume page must save its draft through the local store')
 assert.doesNotMatch(quickCreatePage, /不会生成技能进度条/, 'quick creation must not show the removed skill-progress copy')
 assert.match(quickCreatePage, /academicPerformanceOptions/, 'education performance must use selectable options')
