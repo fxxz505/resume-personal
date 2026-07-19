@@ -116,11 +116,4 @@ mvn test
 
 ## 安全提示
 
-- 不要将真实 API Key 写入源码、Markdown、Issue、提交信息或截图。
-- 不要提交 `backend/data/`、`.env`、备份 JSON、运行日志或本地规划目录。
-- 如果密钥曾经进入 Git 历史或公开渠道，应立即在模型提供商处撤销并重新生成。
 - AI 输出是建议，不应直接当作真实经历；工作台会标记新增数字、技术和奖项，必须人工确认后才能应用。
-
-## 仓库
-
-当前 GitHub 仓库为私有仓库：<https://github.com/fxxz505/resume-personal>
