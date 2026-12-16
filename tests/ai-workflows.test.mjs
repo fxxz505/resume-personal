@@ -37,6 +37,7 @@ assert.deepEqual(buildModelEndpoints('https://proxy.example/api/anthropic'), [
 assert.deepEqual(extractModelIds({ data: [{ id: 'gpt-4o' }, { id: 'gpt-4o-mini' }, { id: 'gpt-4o' }] }), ['gpt-4o', 'gpt-4o-mini'])
 
 const funnel = [
+  { currentStatus: 'rejected', statusHistory: [{ fromStatus: 'pending', toStatus: 'rejected' }] },
   ...Array.from({ length: 7 }, () => ({ currentStatus: 'applied' })),
   { currentStatus: 'interviewing' }, { currentStatus: 'offer' },
   { currentStatus: 'rejected', statusHistory: [{ toStatus: 'interviewing' }, { toStatus: 'interviewing' }] },

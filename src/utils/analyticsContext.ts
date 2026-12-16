@@ -18,7 +18,8 @@ export function reached(app: Application, ...statuses: Application['currentStatu
 }
 
 export function wasSubmitted(app: Application) {
-  return !!app.submittedAt || reached(app, 'applied', 'viewed', 'interviewing', 'offer', 'rejected')
+  return !!app.submittedAt || reached(app, 'applied', 'viewed', 'interviewing', 'offer')
+    || (app.currentStatus === 'rejected' && !app.statusHistory?.some(step => step.fromStatus === 'pending' || step.toStatus === 'pending'))
 }
 
 export function applicationStats(records: Application[]) {

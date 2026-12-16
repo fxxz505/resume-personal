@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, computed, nextTick } from 'vue'
+import { onMounted, onUnmounted, ref, computed, nextTick, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  FileText, Files, Settings, KanbanSquare, BarChart3, Sparkles, Command, Loader2,
+  FileText, Files, Settings, KanbanSquare, BarChart3, Menu, X, Search, Command, Loader2,
   Mail, Heart, Calendar, GitBranch, Shield, Database,
   Wand2, FlaskConical, ClipboardList, MessageSquare,
 } from 'lucide-vue-next'
@@ -50,6 +50,20 @@ const navItems = [
   { name: 'data', label: '数据管理', icon: Database, path: '/data' },
 ]
 
+const menuOpen = ref(false)
+const main = ref<HTMLElement>()
+const groups = [
+  { title: '简历', keys: ['workspace','resumes','versions','customization','ats'] },
+  { title: '求职', keys: ['favorites','tracking','interview','interview-review','analytics'] },
+  { title: '工具', keys: ['Chat','cover-letter','ab-test'] },
+  { title: '设置', keys: ['model','data'] },
+].map(g => ({ ...g, items: g.keys.map(k => navItems.find(i => i.name === k)!) }))
+watch(() => route.fullPath, () => {
+  menuOpen.value = false
+  closeCommandPalette()
+  main.value?.scrollTo(0, 0)
+})
+
 // ===== 命令面板（Ctrl+K） =====
 const showCommandPalette = ref(false)
 const searchQuery = ref('')
@@ -71,6 +85,7 @@ const filteredItems = computed(() => {
 
 /** 全局键盘事件：Ctrl+K / Cmd+K 打开命令面板 */
 function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') { menuOpen.value = false; closeCommandPalette() }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault()
     openCommandPalette()
@@ -95,62 +110,27 @@ function closeCommandPalette() {
 </script>
 
 <template>
-  <div class="personal-scope flex h-screen bg-gray-50 font-mono">
-    <!-- 侧边导航 -->
-    <aside class="flex w-16 shrink-0 flex-col border-r border-gray-200 bg-gray-900 lg:w-56">
-      <div class="flex items-center justify-center gap-2 px-3 py-4 lg:justify-start lg:px-5">
-        <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-personal-400 to-personal-700">
-          <Sparkles class="h-4 w-4 text-white" />
-        </div>
-        <div class="hidden lg:block">
-          <div class="text-sm font-bold text-white">ResumePro</div>
-          <div class="text-[10px] text-personal-400">Personal Edition</div>
-        </div>
-      </div>
-
-      <nav class="flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
-        <button
-          v-for="item in navItems"
-          :key="item.name"
-          class="flex w-full items-center justify-center gap-3 rounded-md px-3 py-1.5 text-xs font-medium transition-all lg:justify-start"
-          :class="route.name === item.name
-            ? 'bg-personal-700 text-white'
-            : 'text-gray-400 hover:bg-gray-800 hover:text-gray-200'"
-          @click="router.push(item.path)"
-        >
-          <component :is="item.icon" class="h-4 w-4 shrink-0" />
-          <span class="hidden truncate lg:block">{{ item.label }}</span>
-        </button>
+  <div class="personal-scope shell">
+    <button v-if="menuOpen" class="nav-mask" aria-label="关闭菜单" @click="menuOpen=false" />
+    <aside id="navigation" :class="{ expanded: menuOpen }">
+      <div class="brand"><span><FileText :size="21"/></span>ResumePro<button class="mobile-menu ml-auto" aria-label="收起导航" @click="menuOpen=false"><X/></button></div>
+      <nav aria-label="主导航">
+        <section v-for="group in groups" :key="group.title">
+          <h2>{{ group.title }}</h2>
+          <router-link v-for="item in group.items" :key="item.path" :to="item.path" @click="menuOpen=false">
+            <component :is="item.icon" :size="17"/>{{ item.label }}
+          </router-link>
+        </section>
       </nav>
-
-      <div class="border-t border-gray-800 p-2 lg:p-3">
-        <div class="mb-2 flex items-center justify-center gap-2 rounded-md bg-gray-800 px-2 py-2 lg:justify-start lg:px-3">
-          <div class="h-6 w-6 rounded-full bg-personal-500 text-center text-[10px] leading-6 text-white">{{ store.userInfo?.name?.charAt(0).toUpperCase() || 'U' }}</div>
-          <div class="hidden flex-1 lg:block">
-            <div class="text-xs text-gray-300">{{ store.userInfo?.name || '用户' }}</div>
-            <div class="text-[10px] text-gray-500">{{ store.userInfo?.edition || 'personal' }}</div>
-          </div>
-          <div class="hidden h-2 w-2 rounded-full bg-accent-green lg:block"></div>
-        </div>
-      </div>
+      <router-link to="/data" class="local-status"><Shield :size="17"/>本地存储<span>备份</span></router-link>
     </aside>
-
-    <!-- 主内容 -->
-    <div class="flex flex-1 flex-col overflow-hidden">
-      <!-- 顶部栏 -->
-      <header class="flex items-center justify-between border-b border-gray-200 bg-white px-6 py-2.5">
-        <div class="flex items-center gap-3">
-          <span class="text-sm font-medium text-gray-700">{{ navItems.find(n => n.name === route.name)?.label || '工作台' }}</span>
-        </div>
-        <div class="flex items-center gap-3">
-          <button class="flex items-center gap-1.5 rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-50" @click="openCommandPalette">
-            <Command class="h-3 w-3" />
-            <span>Ctrl+K</span>
-          </button>
-        </div>
+    <div class="desk">
+      <header class="topline">
+        <button class="mobile-menu" :aria-expanded="menuOpen" aria-controls="navigation" aria-label="打开导航" @click="menuOpen=true"><Menu/></button>
+        <strong>{{ navItems.find(n => n.name === route.name)?.label || '快速创建简历' }}</strong>
+        <button class="finder" @click="openCommandPalette"><Search :size="16"/>搜索功能<kbd><Command :size="12"/> K</kbd></button>
       </header>
-
-      <main class="flex-1 overflow-auto scrollbar-thin">
+      <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name">
         <div v-if="!initialized" class="flex h-96 items-center justify-center">
           <Loader2 class="h-7 w-7 animate-spin text-personal-500" />
         </div>
@@ -173,7 +153,7 @@ function closeCommandPalette() {
             type="text"
             placeholder="搜索页面或功能..."
             class="w-full border-b border-gray-100 bg-transparent px-4 py-3 text-sm outline-none dark:border-slate-700 dark:text-slate-100"
-            @keydown.esc="closeCommandPalette"
+            @keydown.esc="closeCommandPalette" @keydown.enter="filteredItems.length && router.push(filteredItems[0].path); closeCommandPalette()"
           />
           <!-- 导航结果列表 -->
           <div class="max-h-80 overflow-y-auto">

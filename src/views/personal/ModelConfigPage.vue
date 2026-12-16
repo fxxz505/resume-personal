@@ -48,13 +48,19 @@ const providers = [
 
 const currentProvider = computed(() => providers.find(p => p.id === config.value.provider))
 
-// 切换提供商时自动填充默认 baseUrl
-watch(() => config.value.provider, (newProvider) => {
-  const p = providers.find(x => x.id === newProvider)
-  if (p && p.defaultBaseUrl && !config.value.baseUrl) {
-    config.value.baseUrl = p.defaultBaseUrl
-  }
-})
+function switchProvider(provider: typeof providers[number]) {
+  if (config.value.provider === provider.id) return
+  Object.assign(config.value, { provider: provider.id, baseUrl: provider.defaultBaseUrl, customEndpoint: '', apiKey: '', modelName: '' })
+  store.availableModels = []
+  password.value = ''
+  keyMessage.value = ''
+}
+
+function allowSave() {
+  if (protectedKey.value || !config.value.apiKey?.trim()) return true
+  if (store.modelConfig?.apiKey === config.value.apiKey && store.modelConfig?.baseUrl === config.value.baseUrl && store.modelConfig?.customEndpoint === config.value.customEndpoint) return true
+  return confirm('此操作会将 API 密钥明文保存到当前浏览器。建议取消并先使用“加密保存”。继续明文保存吗？')
+}
 
 // 监听 store.modelConfig 变化，同步到本地 config
 watch(() => store.modelConfig, (newVal) => {
@@ -71,6 +77,7 @@ const hasFetchedModels = computed(() => store.availableModels.length > 0)
 
 
 async function save() {
+  if (!allowSave()) return
   saving.value = true
   try {
     await store.updateModelConfig(config.value)
@@ -86,6 +93,7 @@ function reset() {
 }
 
 async function testConnection() {
+  if (!allowSave()) return
   testing.value = true
   try {
     // 先保存当前配置再测试
@@ -99,6 +107,7 @@ async function testConnection() {
 }
 
 async function fetchModels() {
+  if (!allowSave()) return
   if (!config.value.baseUrl?.trim() || !config.value.apiKey?.trim()) return
   fetchingModels.value = true
   try {
@@ -157,7 +166,7 @@ async function fetchModels() {
           :key="p.id"
           class="rounded-lg border-2 p-3 text-left transition"
           :class="config.provider === p.id ? 'border-personal-500 bg-personal-50' : 'border-gray-200 hover:border-gray-300'"
-          @click="config.provider = p.id as any"
+          :disabled="testing || saving || fetchingModels" @click="switchProvider(p)"
         >
           <p class="text-sm font-medium text-gray-800">{{ p.name }}</p>
           <p class="mt-0.5 text-[10px] text-gray-400">{{ p.desc }}</p>

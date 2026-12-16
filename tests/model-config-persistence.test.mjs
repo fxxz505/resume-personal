@@ -19,7 +19,7 @@ assert.doesNotMatch(api, /unlockedApiKey/, 'AI calls must not depend on a tab-on
 assert.match(api, /export function getActiveModelConfig\(\): ModelConfig/, 'all AI consumers must share one active model configuration reader')
 assert.match(api, /export function isModelConfigComplete\(config: ModelConfig \| null \| undefined\): boolean/, 'UI and AI actions must share one configured-state check')
 assert.match(api, /export function hasApiKey\(\): boolean \{\s*return isModelConfigComplete\(getActiveModelConfig\(\)\)/, 'legacy AI readiness checks must validate the complete active model configuration')
-assert.match(api, /const canUseAiParser = isModelConfigComplete\(getActiveModelConfig\(\)\)/, 'PDF AI parsing must use the same active model configuration')
+assert.doesNotMatch(api.slice(api.indexOf('async prepareImport('), api.indexOf('async upload(')), /parseResumeFromText|callLLM/, 'file selection must not invoke a model')
 assert.match(api, /const config = getActiveModelConfig\(\)/, 'AI model calls must read the shared active configuration')
 assert.doesNotMatch(modelApi, /protectModelSecret|unlockModelSecrets|apiKey:\s*''/, 'legacy secret actions must not clear the persisted API key')
 assert.match(store, /modelConfig\.value = \{ \.\.\.\(modelConfig\.value \|\| \{\}\), \.\.\.config \}/, 'store state must retain saved settings even when the initial request was still loading')

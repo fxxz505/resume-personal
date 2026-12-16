@@ -205,18 +205,8 @@ export const resumeApi = {
     if (!extractedText || extractedText.startsWith('%PDF-')) {
       throw new ApiError(ErrorCodes.PARAM_INVALID, `${warning}未能识别该文件的文字，请核对原件或通过快速创建录入。`, 422)
     }
-    const canUseAiParser = isModelConfigComplete(getActiveModelConfig())
-    // AI parsing is optional; a provider issue must not block local importing.
-    const localContent = parseResumeSections(extractedText, parseResumeByRegex(extractedText))
-    let content = localContent
-    if (canUseAiParser) {
-      try {
-        const aiContent = parseResumeSections(extractedText, await parseResumeFromText(extractedText))
-        content = mergeResumeImportContent(localContent, aiContent)
-      } catch {
-        // The basic local extraction remains editable in the workspace.
-      }
-    }
+    // AI structuring is an explicit second step in the review dialog.
+    const content = parseResumeSections(extractedText, parseResumeByRegex(extractedText))
     const identity = extractResumeIdentity(extractedText)
     content.basicInfo = {
       ...content.basicInfo,
@@ -1267,6 +1257,27 @@ export const reminderApi = {
 // ========== 职位收藏 API ==========
 
 export const jobsApi = {
+  saveFavorite(input: Pick<JobListing, 'company' | 'position' | 'location' | 'salaryText' | 'jobDescription' | 'jobUrl'>) {
+    if (!input.company.trim() || !input.position.trim()) throw new Error('请填写公司和职位')
+    if (input.jobUrl && (!URL.canParse(input.jobUrl) || !['http:', 'https:'].includes(new URL(input.jobUrl).protocol))) {
+      throw new Error('请使用 http 或 https 职位链接')
+    }
+    const list = getItem<JobListing[]>(STORAGE_KEYS.jobs, [])
+    const ids = getItem<string[]>(STORAGE_KEYS.favoriteJobs, [])
+    const duplicate = list.some(job => ids.includes(String(job.id)) && (input.jobUrl
+      ? job.jobUrl === input.jobUrl
+      : job.company === input.company && job.position === input.position && job.location === input.location && job.jobDescription === input.jobDescription))
+    if (duplicate) throw new Error('已收藏这个职位，可直接在列表中查看')
+    const job = mapJob({ ...input, id: genId(), platform: 'manual' })
+    setItem(STORAGE_KEYS.jobs, [job, ...list])
+    try { setItem(STORAGE_KEYS.favoriteJobs, [job.id, ...ids]) }
+    catch (error) {
+      setItem(STORAGE_KEYS.jobs, list)
+      throw error
+    }
+    return job
+  },
+
   /** 推荐职位（按匹配度排序） */
   async recommend(): Promise<ApiResponse<JobListing[]>> {
     await delay()
@@ -1317,7 +1328,7 @@ export const jobsApi = {
       position: job.position,
       category: job.category,
       location: job.location,
-      salaryRange: job.salaryText || `${job.salaryMin}-${job.salaryMax}K`,
+      salaryRange: job.salaryText || (job.salaryMin || job.salaryMax ? `${job.salaryMin}-${job.salaryMax}K` : ''),
       channel: job.platform,
       jobUrl: job.jobUrl,
       jobDescription: job.jobDescription,

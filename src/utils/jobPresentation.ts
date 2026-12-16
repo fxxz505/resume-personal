@@ -1,4 +1,5 @@
 const KNOWN_SOURCES: Record<string, string> = {
+  manual: '手动录入',
   boss: 'BOSS direct hire',
   referral: 'Referral',
   lagou: 'Lagou',

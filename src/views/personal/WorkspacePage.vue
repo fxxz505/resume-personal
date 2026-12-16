@@ -4,7 +4,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import {
-  FileText, Plus, Sparkles, Save, Wand2, Code2, Eye, Download, Upload,
+  ArrowRight, FilePlus2, FileText, Plus, Sparkles, Save, Wand2, Code2, Eye, Download, Upload,
   Check, X, Lightbulb, Clock, Loader2, Trash2, Undo2, Redo2, GitCompare, Copy, AlertTriangle, ArrowUp, ArrowDown, RotateCcw
 } from 'lucide-vue-next'
 import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent, ResumeSectionKey } from '@/types'
@@ -313,7 +313,21 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', protectUnsavedChanges)
 })
 
-const aiPanelOpen = ref(true)
+const aiPanelOpen = ref(false)
+const editorScroll = ref<HTMLElement | null>(null)
+watch(activeTab, () => editorScroll.value?.scrollTo(0, 0))
+const moreTools = ref(false)
+const creating = ref(false)
+async function startBlank() {
+  if (creating.value) return
+  creating.value = true
+  try {
+    const resume = await store.createResume({ title: '我的简历', content: defaultContent() })
+    selectedResumeId.value = resume.id
+    activeTab.value = 'edit'
+  } catch { toast.error('创建失败，请检查本地存储空间') }
+  finally { creating.value = false }
+}
 const aiInput = ref('')
 const aiLoading = ref(false)
 const aiAssistantResult = ref('')
@@ -854,6 +868,7 @@ async function downloadPdf() {
   if (!selectedResumeId.value || !resumePreview.value || !selectedResume.value) return
   const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
   acceptPersistedResume(resume)
+  activeTab.value = 'preview'
   await nextTick()
   await downloadResumePdf(resumePreview.value, resume)
 }
@@ -885,10 +900,10 @@ const stats = computed(() => [
 
 <template>
   <div class="flex h-full flex-col bg-gray-50">
-    <!-- 顶部工具栏 -->
-    <div class="flex items-center justify-between border-b border-gray-200 bg-white px-6 py-2">
+        <input ref="resumeFileInput" type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" class="hidden" @change="uploadResume" />
+    <div v-if="selectedResume" class="edit-tools" :class="{ expanded: moreTools }">
       <div class="flex items-center gap-3">
-        <select v-model="selectedResumeId" class="rounded-md border border-gray-200 px-3 py-1 text-xs font-medium text-gray-700 focus:border-personal-500 focus:outline-none">
+        <select aria-label="当前简历" v-model="selectedResumeId" class="rounded-md border border-gray-200 px-3 py-1 text-xs font-medium text-gray-700 focus:border-personal-500 focus:outline-none">
           <option v-for="r in store.resumes" :key="r.id" :value="r.id">{{ r.title }}</option>
         </select>
         <select
@@ -905,10 +920,11 @@ const stats = computed(() => [
         </button>
         <button class="flex items-center gap-1 rounded-md border border-personal-200 px-3 py-1 text-xs font-medium text-personal-700 hover:bg-personal-50 disabled:opacity-50" :disabled="uploadingResume" @click="chooseResumeFile">
           <Loader2 v-if="uploadingResume" class="h-3 w-3 animate-spin" />
-          <Upload v-else class="h-3 w-3" /> {{ uploadingResume ? '导入中...' : '上传 PDF' }}
+          <Upload v-else class="h-3 w-3" /> {{ uploadingResume ? '导入中...' : '导入文件' }}
         </button>
+        <button class="more-tools" :aria-expanded="moreTools" @click="moreTools = !moreTools">{{ moreTools ? '收起' : '更多' }}</button>
         <!-- Legacy PDF-only contract: accept="application/pdf,.pdf". DOCX is now supported too. -->
-        <input ref="resumeFileInput" type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" class="hidden" @change="uploadResume" />
+
         <div class="flex rounded-md border border-gray-200">
           <button class="flex items-center gap-1 px-3 py-1 text-xs font-medium transition" :class="activeTab === 'edit' ? 'bg-personal-700 text-white' : 'text-gray-500 hover:bg-gray-50'" @click="activeTab = 'edit'">
             <Code2 class="h-3 w-3" /> 编辑
@@ -919,22 +935,22 @@ const stats = computed(() => [
         </div>
       </div>
       <div class="flex items-center gap-2">
-        <span v-if="hasUnsavedChanges" class="text-[10px] font-medium text-amber-700">未保存 · 已暂存</span>
+        <span v-if="hasUnsavedChanges" class="text-[10px] font-medium text-amber-700">尚未保存</span>
         <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canUndoEdit" aria-label="撤销编辑" @click="undoEdit"><Undo2 class="h-3.5 w-3.5" /></button>
         <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canRedoEdit" aria-label="重做编辑" @click="redoEdit"><Redo2 class="h-3.5 w-3.5" /></button>
         <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="store.loading.submitting || !selectedResumeId" @click="saveResume">
           <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
           <Save v-else class="h-3 w-3" /> 保存
         </button>
-        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId" @click="printResume">
-          <Download class="h-3 w-3" /> 打印 / 导出 PDF
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId" title="打印 / 导出 PDF" @click="printResume">
+          <Download class="h-3 w-3" /> 打印
         </button>
         <button class="flex items-center gap-1 rounded-md border border-personal-200 px-3 py-1 text-xs text-personal-700 hover:bg-personal-50 disabled:opacity-50" :disabled="!selectedResumeId" @click="downloadPdf">
           <Download class="h-3 w-3" /> 下载 PDF
         </button>
-        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="quickAnalyze">
+        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="aiPanelOpen = !aiPanelOpen">
           <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
-          <Sparkles v-else class="h-3 w-3" /> AI 优化
+          <Sparkles v-else class="h-3 w-3" /> AI 助手
         </button>
       </div>
     </div>
@@ -942,57 +958,69 @@ const stats = computed(() => [
     <!-- 主体区域 -->
     <div class="flex flex-1 overflow-hidden">
       <!-- 编辑/预览区 -->
-      <div class="flex-1 overflow-auto scrollbar-thin">
+      <div class="flex-1 overflow-auto scrollbar-thin" ref="editorScroll">
         <!-- 加载状态 -->
         <div v-if="store.loading.resumes" class="flex h-full items-center justify-center">
           <Loader2 class="h-6 w-6 animate-spin text-personal-500" />
         </div>
-        <!-- 空状态 -->
-        <div v-else-if="store.resumes.length === 0" class="flex h-full flex-col items-center justify-center text-gray-400">
-          <FileText class="h-10 w-10" />
-          <p class="mt-3 text-xs">还没有简历，先创建一份吧</p>
-          <button class="mt-4 flex items-center gap-1 rounded-md bg-personal-700 px-3 py-2 text-xs font-medium text-white hover:bg-personal-800" @click="router.push('/quick-create')">
-            <Plus class="h-3.5 w-3.5" /> 快速创建简历
-          </button>
+        <div v-else-if="!selectedResume" class="onboard">
+          <div class="start-banner">
+            <div class="start-copy">
+              <span class="start-eyebrow">简历工作台</span>
+              <h1>从一份简历开始</h1>
+              <p>分步填写个人经历，或导入已有简历。<br>在本地编辑、预览并导出 PDF，无需配置 AI。</p>
+              <button class="primary-start" @click="router.push('/quick-create')">快速创建简历 <ArrowRight :size="18"/></button>
+            </div>
+            <div class="sheet-art" aria-hidden="true">
+              <div class="back-sheet"></div><div class="paper"><i></i><b></b><em></em><strong></strong><em></em><em></em><em></em><strong></strong><em></em><em></em><em></em></div>
+              <div class="stamp"><Check :size="30" :stroke-width="3"/></div>
+            </div>
+          </div>
+          <h2>其他开始方式</h2>
+          <div class="start-rows">
+            <button :disabled="uploadingResume" @click="chooseResumeFile"><Upload/><span><b>{{ uploadingResume ? '正在解析…' : '导入已有简历' }}</b><small>PDF 或 DOCX，最多 10 MB，确认后保存</small></span><ArrowRight/></button>
+            <button :disabled="creating" @click="startBlank"><FilePlus2/><span><b>新建空白简历</b><small>直接打开编辑器，自由填写各个模块</small></span><ArrowRight/></button>
+            <button @click="router.push('/data')"><FileText/><span><b>从备份恢复</b><small>导入此前导出的 ResumePro 数据文件</small></span><ArrowRight/></button>
+          </div>
         </div>
         <!-- 编辑模式 -->
-        <div v-else-if="activeTab === 'edit'" class="mx-auto max-w-3xl p-6 font-mono">
+        <div v-else-if="activeTab === 'edit'" class="editor mx-auto max-w-3xl p-6">
           <div v-if="recoveredDraft" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
-          <div class="mb-6 rounded-lg border border-personal-100 bg-personal-50/50 p-4 font-sans">
+          <details class="mb-5 rounded-lg border border-gray-200 bg-white p-4"><summary class="cursor-pointer text-sm font-medium">调整简历区块顺序</summary>
             <div class="flex items-center justify-between gap-3"><div><h3 class="text-sm font-semibold text-gray-800">简历区块顺序</h3><p class="mt-1 text-xs text-gray-500">调整后会同步预览和 PDF 导出；点击保存后长期保留。</p></div><button class="inline-flex shrink-0 items-center gap-1 rounded-md border border-personal-200 bg-white px-2 py-1.5 text-xs text-personal-700 hover:bg-personal-50" @click="restoreDefaultSectionOrder"><RotateCcw class="h-3.5 w-3.5" /> 恢复默认</button></div>
             <ol class="mt-3 space-y-1.5" aria-label="简历区块顺序">
               <li v-for="(section, index) in orderedPreviewSections" :key="section" class="flex items-center justify-between rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700"><span><span class="mr-2 text-xs text-gray-400">{{ index + 1 }}</span>{{ sectionLabels[section] }}</span><span class="flex gap-1"><button class="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" :disabled="index === 0" :aria-label="`上移${sectionLabels[section]}`" @click="movePreviewSection(section, -1)"><ArrowUp class="h-3.5 w-3.5" /></button><button class="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" :disabled="index === orderedPreviewSections.length - 1" :aria-label="`下移${sectionLabels[section]}`" @click="movePreviewSection(section, 1)"><ArrowDown class="h-3.5 w-3.5" /></button></span></li>
             </ol>
-          </div>
+          </details>
           <!-- 基本信息 -->
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
               <FileText class="h-4 w-4 text-personal-600" />
-              <h3 class="text-sm font-bold text-gray-800">// 基本信息</h3>
+              <h3 class="text-sm font-bold text-gray-800">基本信息</h3>
             </div>
-            <div class="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-white p-4">
+            <div class="basic-fields grid grid-cols-2 gap-4">
               <div>
-                <label class="text-[10px] text-gray-400">name</label>
-                <input v-model="editContent.basicInfo.name" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <label for="basic-name" class="text-xs text-gray-600">姓名</label>
+                <input id="basic-name" placeholder="你的姓名" v-model="editContent.basicInfo.name" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div>
-                <label class="text-[10px] text-gray-400">phone</label>
-                <input v-model="editContent.basicInfo.phone" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <label for="basic-phone" class="text-xs text-gray-600">联系电话</label>
+                <input id="basic-phone" placeholder="手机号码" v-model="editContent.basicInfo.phone" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div>
-                <label class="text-[10px] text-gray-400">email</label>
-                <input v-model="editContent.basicInfo.email" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <label for="basic-email" class="text-xs text-gray-600">邮箱</label>
+                <input id="basic-email" placeholder="name@example.com" v-model="editContent.basicInfo.email" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div>
-                <label class="text-[10px] text-gray-400">location</label>
-                <input v-model="editContent.basicInfo.location" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <label for="basic-location" class="text-xs text-gray-600">所在城市</label>
+                <input id="basic-location" placeholder="如：上海" v-model="editContent.basicInfo.location" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="col-span-2">
                 <div class="flex items-center justify-between">
-                  <label class="text-[10px] text-gray-400">summary</label>
+                  <label for="basic-summary" class="text-xs text-gray-600">个人简介</label>
                   <button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-50" :disabled="fieldOptimizing || !editContent.basicInfo.summary.trim()" @click="openFieldOptimization(findEditableAiTarget('basicInfo.summary')!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button>
                 </div>
-                <textarea v-model="editContent.basicInfo.summary" rows="2" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+                <textarea id="basic-summary" placeholder="简要介绍你的专业方向、核心技能和代表成果" v-model="editContent.basicInfo.summary" rows="2" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
               </div>
             </div>
           </div>
@@ -1002,7 +1030,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">// 工作经历</h3>
+                <h3 class="text-sm font-bold text-gray-800">工作经历</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addExperience">
                 <Plus class="h-3 w-3" /> 添加
@@ -1049,7 +1077,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">// 教育背景</h3>
+                <h3 class="text-sm font-bold text-gray-800">教育背景</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addEducation">
                 <Plus class="h-3 w-3" /> 添加
@@ -1084,7 +1112,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">// 项目经历</h3>
+                <h3 class="text-sm font-bold text-gray-800">项目经历</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addProject">
                 <Plus class="h-3 w-3" /> 添加
@@ -1118,7 +1146,7 @@ const stats = computed(() => [
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
               <FileText class="h-4 w-4 text-personal-600" />
-              <h3 class="text-sm font-bold text-gray-800">// 技能</h3>
+              <h3 class="text-sm font-bold text-gray-800">技能</h3>
             </div>
             <div class="rounded-lg border border-gray-200 bg-white p-4">
               <label class="text-[10px] text-gray-400">technical[]</label>
@@ -1156,6 +1184,7 @@ const stats = computed(() => [
         </div>
 
         <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
+        <div v-if="selectedResume" v-show="activeTab === 'preview'">
         <div ref="resumePreview" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
           <!-- 头部：姓名 + 联系方式 + 个人简介 -->
           <header class="tpl-identity-card" :class="headerClass">
@@ -1256,8 +1285,9 @@ const stats = computed(() => [
         </div>
       </div>
 
+      </div>
       <!-- AI 辅助面板 -->
-      <div v-if="aiPanelOpen" class="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
+      <div v-if="selectedResume && aiPanelOpen" class="assistant-drawer flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
         <div class="flex items-center justify-between border-b border-gray-200 px-4 py-2">
           <div class="flex items-center gap-2">
             <div class="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-personal-500 to-personal-700">
@@ -1265,7 +1295,7 @@ const stats = computed(() => [
             </div>
             <span class="text-xs font-bold text-gray-700">AI 助手</span>
           </div>
-          <button class="text-gray-400 hover:text-gray-600" @click="aiPanelOpen = false">
+          <button aria-label="关闭 AI 助手" class="text-gray-400 hover:text-gray-600" @click="aiPanelOpen = false">
             <X class="h-4 w-4" />
           </button>
         </div>
@@ -1343,10 +1373,6 @@ const stats = computed(() => [
         </div>
       </div>
 
-      <!-- 展开按钮 -->
-      <button v-else class="flex w-8 items-center justify-center border-l border-gray-200 bg-white text-gray-400 hover:text-personal-600" @click="aiPanelOpen = true">
-        <Sparkles class="h-4 w-4" />
-      </button>
     </div>
 
     <div v-if="selectedSuggestion" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="确认采纳 AI 建议">

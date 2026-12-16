@@ -62,6 +62,7 @@ function openDetail(app: Application) {
 // 添加投递弹窗
 const showAddForm = ref(false)
 const newApp = ref({
+  jobDescription: '',
   company: '',
   position: '',
   location: '',
@@ -73,13 +74,14 @@ async function submitAddApp() {
   if (!newApp.value.company || !newApp.value.position) return
   await store.addApplication({
     company: newApp.value.company,
+    jobDescription: newApp.value.jobDescription,
     position: newApp.value.position,
     location: newApp.value.location,
     salaryRange: newApp.value.salaryRange,
     channel: newApp.value.channel as any,
     currentStatus: 'pending',
   })
-  newApp.value = { company: '', position: '', location: '', salaryRange: '', channel: 'boss' }
+  newApp.value = { jobDescription: '', company: '', position: '', location: '', salaryRange: '', channel: 'boss' }
   showAddForm.value = false
 }
 
@@ -442,7 +444,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
     <!-- 添加投递弹窗 -->
     <teleport to="body">
       <div v-if="showAddForm" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="showAddForm = false">
-        <div class="w-full max-w-md rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
+        <div class="max-h-[90dvh] overflow-auto w-full max-w-md rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
           <div class="flex items-start justify-between">
             <h2 class="text-base font-bold text-gray-800">添加投递记录</h2>
             <button class="text-gray-400 hover:text-gray-600" @click="showAddForm = false">
@@ -452,11 +454,11 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
           <div class="mt-4 space-y-3">
             <div>
               <label class="mb-1 block text-xs font-medium text-gray-700">公司名称 *</label>
-              <input v-model="newApp.company" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：字节跳动" />
+              <input v-model.trim="newApp.company" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：字节跳动" />
             </div>
             <div>
               <label class="mb-1 block text-xs font-medium text-gray-700">职位 *</label>
-              <input v-model="newApp.position" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：高级产品经理" />
+              <input v-model.trim="newApp.position" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：高级产品经理" />
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div>
@@ -468,6 +470,9 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
                 <input v-model="newApp.salaryRange" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="25-40K" />
               </div>
             </div>
+            <label class="block text-xs text-gray-600">职位描述（JD）
+              <textarea v-model.trim="newApp.jobDescription" rows="3" maxlength="20000" placeholder="粘贴岗位职责和要求" class="mt-1 w-full rounded-md border border-gray-200 p-3 text-sm" />
+            </label>
             <div>
               <label class="mb-1 block text-xs font-medium text-gray-700">投递渠道</label>
               <select v-model="newApp.channel" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none">
