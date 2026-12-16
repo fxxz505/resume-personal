@@ -26,7 +26,7 @@ import { normalizeSuggestionSection } from '@/utils/suggestionTarget'
 import { isStorageQuotaError, retainRecentBackups } from '@/utils/autoBackup'
 import { extractResumeIdentity } from '@/utils/resumeIdentity'
 import { mergeResumeImportContent, parseResumeSections } from '@/utils/resumeSections'
-import { joinPdfTextItems } from '@/utils/resumePdfText'
+import { collectPdfPages, joinPdfTextItems, OCR_PAGE_LIMIT } from '@/utils/resumePdfText'
 import { stripModelReasoning } from '@/utils/markdown'
 // 本地 pdfjs-dist 依赖（避免 CDN 依赖，提升可用性与隐私性）
 import * as pdfjsLib from 'pdfjs-dist'
@@ -189,19 +189,21 @@ export const resumeApi = {
   },
 
   /** Parse a local document into a reviewable draft before any resume is persisted. */
-  async prepareImport(file: File): Promise<ApiResponse<{ content: ResumeContent; sourceText: string; requiresReview: boolean }>> {
+  async prepareImport(file: File): Promise<ApiResponse<{ content: ResumeContent; sourceText: string; warning: string; requiresReview: boolean }>> {
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
     const isDocx = file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || /\.docx$/i.test(file.name)
     if (!isPdf && !isDocx) throw new ApiError(ErrorCodes.PARAM_INVALID, '请选择 PDF 或 DOCX 格式的简历文件。', 400)
     if (file.size === 0) throw new ApiError(ErrorCodes.PARAM_INVALID, '文件为空，无法导入。', 400)
-    if (file.size > 10 * 1024 * 1024) throw new ApiError(ErrorCodes.PARAM_INVALID, 'PDF 文件不能超过 10 MB。', 400)
+    if (file.size > 10 * 1024 * 1024) throw new ApiError(ErrorCodes.PARAM_INVALID, '简历文件不能超过 10 MB。', 400)
 
-    let extractedText = isDocx ? await parseDocx(file) : (await parsePdf(file)).trim()
+    let { text: extractedText, warning } = isDocx ? { text: await parseDocx(file), warning: '' } : await parsePdf(file)
     if (isPdf && (!extractedText || extractedText.startsWith('%PDF-'))) {
-      extractedText = (await extractTextWithOcr(file)).trim()
+      const scan = await extractTextWithOcr(file)
+      extractedText = scan.text
+      warning = scan.warning
     }
     if (!extractedText || extractedText.startsWith('%PDF-')) {
-      throw new ApiError(ErrorCodes.PARAM_INVALID, '未能识别该 PDF 的文字。请确认扫描件清晰、横向文字已旋转，并重试或通过快速创建录入。', 422)
+      throw new ApiError(ErrorCodes.PARAM_INVALID, `${warning}未能识别该文件的文字，请核对原件或通过快速创建录入。`, 422)
     }
     const canUseAiParser = isModelConfigComplete(getActiveModelConfig())
     // AI parsing is optional; a provider issue must not block local importing.
@@ -223,7 +225,7 @@ export const resumeApi = {
       email: content.basicInfo?.email?.trim() || identity.email,
       location: content.basicInfo?.location?.trim() || identity.location,
     }
-    return { code: 0, message: 'success', data: { content, sourceText: extractedText.slice(0, 12000), requiresReview: true }, timestamp: Date.now() }
+    return { code: 0, message: 'success', data: { content, sourceText: extractedText, warning, requiresReview: true }, timestamp: Date.now() }
   },
 
   async upload(file: File): Promise<ApiResponse<Resume>> {
@@ -601,18 +603,19 @@ function getPdfjs() {
 }
 
 /** 解析 PDF 文件，返回纯文本 */
-export async function parsePdf(file: File): Promise<string> {
-  const pdfjs = getPdfjs()
-  const arrayBuffer = await file.arrayBuffer()
-  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise
-  let fullText = ''
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i)
-    const textContent = await page.getTextContent()
-    const pageText = joinPdfTextItems(textContent.items as any[])
-    fullText += pageText + '\n'
+async function parsePdf(file: File) {
+  const pdf = await getPdfjs().getDocument({ data: await file.arrayBuffer() }).promise
+  const pages: string[] = []
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i)
+      const textContent = await page.getTextContent()
+      pages.push(joinPdfTextItems(textContent.items as any[]))
+    }
+    return collectPdfPages(pages)
+  } finally {
+    await pdf.destroy()
   }
-  return fullText.trim()
 }
 
 /** Extract text from a DOCX document locally. No document bytes leave the browser. */
@@ -626,11 +629,10 @@ export async function parseDocx(file: File): Promise<string> {
  * OCR fallback for image-only PDFs. The worker is loaded only when text extraction fails,
  * keeping normal imports fast and avoiding any upload of the resume to this application.
  */
-export async function extractTextWithOcr(file: File): Promise<string> {
+export async function extractTextWithOcr(file: File) {
   const pdfjs = getPdfjs()
   const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise
-  const pageCount = Math.min(pdf.numPages, 3)
-  if (!pageCount) return ''
+  const pageCount = Math.min(pdf.numPages, OCR_PAGE_LIMIT)
 
   try {
     const { createWorker } = await import('tesseract.js')
@@ -647,15 +649,17 @@ export async function extractTextWithOcr(file: File): Promise<string> {
         if (!context) throw new ApiError(ErrorCodes.PARAM_INVALID, '当前浏览器不支持扫描件识别所需的画布能力。', 422)
         await page.render({ canvasContext: context as any, viewport }).promise
         const result = await worker.recognize(canvas)
-        if (result.data.text.trim()) pages.push(result.data.text)
+        pages.push(result.data.text)
       }
     } finally {
       await worker.terminate()
     }
-    return pages.join('\n').trim()
+    return collectPdfPages(pages, pdf.numPages)
   } catch (error) {
     if (error instanceof ApiError) throw error
     throw new ApiError(ErrorCodes.AI_UNAVAILABLE, '扫描件识别初始化失败。首次使用需要联网加载中文识别语言包，请检查网络后重试。', 503)
+  } finally {
+    await pdf.destroy()
   }
 }
 

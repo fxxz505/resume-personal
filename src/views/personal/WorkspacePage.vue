@@ -28,7 +28,7 @@ const resumePreview = ref<HTMLElement | null>(null)
 const resumeFileInput = ref<HTMLInputElement | null>(null)
 const uploadingResume = ref(false)
 const reparsingResume = ref(false)
-const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string } | null>(null)
+const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string; warning: string } | null>(null)
 const selectedResume = computed(() => store.resumes.find(r => r.id === selectedResumeId.value))
 
 /** 当前简历对应的模板配置（用于预览模式渲染） */
@@ -773,7 +773,7 @@ async function uploadResume(event: Event) {
   uploadingResume.value = true
   try {
     const draft = await api.resumes.prepareImport(file)
-    importDraft.value = { file, content: draft.data.content, sourceText: draft.data.sourceText }
+    importDraft.value = { file, content: draft.data.content, sourceText: draft.data.sourceText, warning: draft.data.warning }
   } catch (e: any) {
     toast.error(e?.message || '简历导入失败')
   } finally {
@@ -805,10 +805,17 @@ async function reparseImportDraft(mode: 'local' | 'ai' | 'ocr') {
   if (!importDraft.value || reparsingResume.value) return
   reparsingResume.value = true
   try {
-    let sourceText = importDraft.value.sourceText
-    if (mode === 'ocr') sourceText = await extractTextWithOcr(importDraft.value.file)
+    const draft = importDraft.value
+    let { sourceText, warning } = draft
+    if (mode === 'ocr') {
+      const scan = await extractTextWithOcr(draft.file)
+      if (!scan.text) throw new Error(`${scan.warning}未识别到文字，已保留原稿。`)
+      sourceText = scan.text
+      warning = scan.warning
+    }
     const content = await reparseResumeText(sourceText, mode === 'ai' ? 'ai' : 'local')
-    importDraft.value = { ...importDraft.value, sourceText, content }
+    if (importDraft.value !== draft) return
+    importDraft.value = { ...draft, sourceText, content, warning }
     toast.success(mode === 'ocr' ? 'OCR 重新识别完成' : mode === 'ai' ? 'AI 重新识别完成' : '本地规则重新识别完成')
   } catch (e: any) {
     toast.error(e?.message || '重新识别失败')
@@ -1383,7 +1390,7 @@ const stats = computed(() => [
         </div>
       </div>
     </div>
-    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :saving="uploadingResume" :reparsing="reparsingResume" :can-ocr="importDraft.file.type === 'application/pdf' || /\.pdf$/i.test(importDraft.file.name)" @close="importDraft = null" @confirm="confirmImportDraft" @reparse="reparseImportDraft" />
+    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :warning="importDraft.warning" :saving="uploadingResume" :reparsing="reparsingResume" :can-ocr="importDraft.file.type === 'application/pdf' || /\.pdf$/i.test(importDraft.file.name)" @close="importDraft = null" @confirm="confirmImportDraft" @reparse="reparseImportDraft" />
   </div>
 </template>
 

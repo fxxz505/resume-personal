@@ -19,7 +19,7 @@ const sourceFilter = ref<'all' | Resume['source']>('all')
 const fileInput = ref<HTMLInputElement | null>(null)
 const importing = ref(false)
 const reparsing = ref(false)
-const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string } | null>(null)
+const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string; warning: string } | null>(null)
 const dialog = reactive<{ mode: 'rename' | 'delete' | ''; resume: Resume | null; value: string }>({ mode: '', resume: null, value: '' })
 
 const sourceLabels: Record<Resume['source'], string> = {
@@ -126,7 +126,7 @@ async function prepareImport(event: Event) {
   importing.value = true
   try {
     const draft = await api.resumes.prepareImport(file)
-    importDraft.value = { file, content: draft.data.content, sourceText: draft.data.sourceText }
+    importDraft.value = { file, content: draft.data.content, sourceText: draft.data.sourceText, warning: draft.data.warning }
   } catch (error: any) {
     toast.error(error?.message || '简历导入失败')
   } finally {
@@ -158,10 +158,17 @@ async function reparseImport(mode: 'local' | 'ai' | 'ocr') {
   if (!importDraft.value || reparsing.value) return
   reparsing.value = true
   try {
-    let sourceText = importDraft.value.sourceText
-    if (mode === 'ocr') sourceText = await extractTextWithOcr(importDraft.value.file)
+    const draft = importDraft.value
+    let { sourceText, warning } = draft
+    if (mode === 'ocr') {
+      const scan = await extractTextWithOcr(draft.file)
+      if (!scan.text) throw new Error(`${scan.warning}未识别到文字，已保留原稿。`)
+      sourceText = scan.text
+      warning = scan.warning
+    }
     const content = await reparseResumeText(sourceText, mode === 'ai' ? 'ai' : 'local')
-    importDraft.value = { ...importDraft.value, sourceText, content }
+    if (importDraft.value !== draft) return
+    importDraft.value = { ...draft, sourceText, content, warning }
     toast.success('重新识别完成，请继续核对')
   } catch (error: any) {
     toast.error(error?.message || '重新识别失败')
@@ -226,6 +233,6 @@ async function reparseImport(mode: 'local' | 'ai' | 'ocr') {
 
     <teleport to="body"><div v-if="dialog.mode" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" :aria-label="dialog.mode === 'rename' ? '重命名简历' : '删除简历'" @click.self="closeDialog"><div class="w-full max-w-md rounded-xl bg-white p-5 shadow-xl"><div class="flex items-start justify-between"><div><h2 class="font-semibold text-gray-900">{{ dialog.mode === 'rename' ? '重命名简历' : '删除简历' }}</h2><p class="mt-1 text-xs leading-5 text-gray-500">{{ dialog.mode === 'rename' ? '名称会同步显示在工作台和所有简历选择器中。' : `“${dialog.resume?.title}”删除后无法恢复，相关历史版本不会作为正式简历保留。` }}</p></div><button class="rounded p-1 text-gray-400 hover:bg-gray-100" aria-label="关闭" @click="closeDialog"><X class="h-4 w-4" /></button></div><input v-if="dialog.mode === 'rename'" v-model="dialog.value" class="mt-4 w-full rounded-md border border-gray-200 px-3 py-2 text-sm outline-none focus:border-personal-500" maxlength="80" @keydown.enter="confirmDialog" /><div class="mt-5 flex justify-end gap-2"><button class="btn-personal-outline text-xs" @click="closeDialog">取消</button><button :class="dialog.mode === 'delete' ? 'inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700' : 'btn-personal text-xs'" @click="confirmDialog"><Trash2 v-if="dialog.mode === 'delete'" class="h-3.5 w-3.5" /><Check v-else class="h-3.5 w-3.5" />{{ dialog.mode === 'delete' ? '确认删除' : '保存名称' }}</button></div></div></div></teleport>
 
-    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :saving="importing" :reparsing="reparsing" :can-ocr="importDraft.file.type === 'application/pdf' || /\.pdf$/i.test(importDraft.file.name)" @close="importDraft = null" @confirm="confirmImport" @reparse="reparseImport" />
+    <ResumeImportReviewDialog v-if="importDraft" :content="importDraft.content" :source-text="importDraft.sourceText" :warning="importDraft.warning" :saving="importing" :reparsing="reparsing" :can-ocr="importDraft.file.type === 'application/pdf' || /\.pdf$/i.test(importDraft.file.name)" @close="importDraft = null" @confirm="confirmImport" @reparse="reparseImport" />
   </div>
 </template>

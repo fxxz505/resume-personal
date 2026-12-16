@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { extractResumeIdentity } from '../src/utils/resumeIdentity.ts'
 import { mergeResumeImportContent, parseResumeSections } from '../src/utils/resumeSections.ts'
-import { joinPdfTextItems } from '../src/utils/resumePdfText.ts'
+import { collectPdfPages, joinPdfTextItems } from '../src/utils/resumePdfText.ts'
 
 assert.equal(joinPdfTextItems([
   { str: '邮', transform: [1, 0, 0, 1, 57, 787] },
@@ -111,3 +111,9 @@ assert.equal(mergedImport.projects[0].role, '前端开发')
 assert.deepEqual(mergedImport.skills.technical, ['Vue3', 'TypeScript'])
 assert.equal(mergedImport.basicInfo.name, '林海鹏')
 assert.equal(mergedImport.basicInfo.phone, '18800000000')
+
+const scan = collectPdfPages(['张三', '  ', '项目经历'], 5)
+assert.match(scan.warning, /第 2 页/)
+assert.match(scan.warning, /共 5 页，OCR 仅处理前 3 页/)
+assert.equal(scan.text, '张三\n  \n项目经历')
+assert.equal(collectPdfPages(['姓名', '经历']).warning, '')

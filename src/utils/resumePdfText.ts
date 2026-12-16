@@ -47,3 +47,13 @@ export function joinPdfTextItems(items: PdfTextItem[]): string {
     .filter(Boolean)
     .join('\n')
 }
+
+export const OCR_PAGE_LIMIT = 3
+
+export function collectPdfPages(pages: string[], total = pages.length) {
+  const missing = pages.flatMap((page, index) => page.trim() ? [] : [index + 1])
+  const warnings: string[] = []
+  if (missing.length) warnings.push(`第 ${missing.join('、')} 页未提取到文字，请对照原件核实或单独识别。`)
+  if (total > pages.length) warnings.push(`共 ${total} 页，OCR 仅处理前 ${pages.length} 页，请拆分后导入剩余页面。`)
+  return { text: pages.join('\n').trim(), warning: warnings.join(' ') }
+}
