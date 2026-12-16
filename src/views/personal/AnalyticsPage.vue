@@ -44,7 +44,7 @@ async function generateAiAnalysis() {
 
 onMounted(async () => {
   now.value = Date.now()
-  await store.fetchDueReminders()
+  await Promise.all([store.fetchDueReminders(), store.fetchDashboard()])
 })
 
 // 安全访问辅助函数
@@ -267,6 +267,7 @@ function exportReport() {
     </div>
 
     <template v-else>
+    <p class="mb-4 text-xs text-gray-500">转化率按实际投递记录计算，待投递不计入。每份投递按历史最高进度统计一次，面试后被拒仍计入面试数。</p>
     <section class="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>

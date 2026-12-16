@@ -381,13 +381,14 @@ export const useAppStore = defineStore('app', () => {
     appId: string,
     newStatus: ApplicationStatus,
     source: 'manual' | 'email' | 'poll' = 'manual',
+    resumeId?: string,
   ) {
     try {
-      const res = await api.tracking.update(appId, { newStatus, changeSource: source })
+      const res = await api.tracking.update(appId, { newStatus, changeSource: source, ...(resumeId !== undefined ? { resumeId: resumeId || undefined } : {}) })
       const idx = applications.value.findIndex((a) => a.id === appId)
       if (idx !== -1) applications.value[idx] = res.data
     } catch (e) {
-      toast.error('状态更新失败')
+      toast.error((e as Error).message || '状态更新失败')
     }
   }
 
@@ -728,7 +729,7 @@ export const useAppStore = defineStore('app', () => {
       toast.success(`已导入 ${res.data.imported} 项数据，页面将刷新`)
       setTimeout(() => window.location.reload(), 1500)
     } catch (e) {
-      toast.error('导入失败：文件格式错误')
+      toast.error('导入失败，请检查备份格式和浏览器剩余空间。')
     }
   }
 
@@ -962,7 +963,7 @@ export const useAppStore = defineStore('app', () => {
       modelConfig.value = { ...(modelConfig.value || {}), ...config } as ModelConfig
       toast.success('模型配置已保存')
     } catch (e) {
-      toast.error('保存配置失败')
+      toast.error((e as Error).message || '保存配置失败')
       throw e
     }
   }

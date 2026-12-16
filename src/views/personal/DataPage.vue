@@ -8,6 +8,7 @@ import { removeItem, STORAGE_KEYS } from '@/api/localDb'
 
 const store = useAppStore()
 const importing = ref(false)
+const importError = ref('')
 const importPreview = ref<{ file: File; records: number; keys: string[]; includesSecrets: boolean } | null>(null)
 const includeSecrets = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -63,12 +64,14 @@ function chooseBackup() {
 async function importBackup(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
+  importPreview.value = null
+  importError.value = ''
   try {
     const result = await store.previewImport(file)
     importPreview.value = { file, ...result.preview }
   } catch {
     importing.value = false
-    throw new Error('备份文件无法预览')
+    importError.value = '备份文件不完整或格式不支持，未修改本地数据。'
   } finally {
     if (fileInput.value) fileInput.value.value = ''
   }
@@ -161,6 +164,7 @@ function revokePairing() {
           <button class="mt-3 flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50" :disabled="importing" @click="chooseBackup"><Loader2 v-if="importing" class="h-3 w-3 animate-spin" /><Upload v-else class="h-3 w-3" /> {{ importing ? '导入中...' : '选择备份文件' }}</button>
           <input ref="fileInput" type="file" accept=".json,application/json" class="hidden" @change="importBackup" />
           <p class="mt-2 flex items-start gap-1 text-[10px] text-orange-600"><AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" /> 导入前建议先导出当前数据。</p>
+          <p v-if="importError" role="alert" class="mt-2 text-xs text-red-600">{{ importError }}</p>
           <div v-if="importPreview" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><p class="font-medium">导入预览</p><p class="mt-1">将导入 {{ importPreview.records }} 条记录：{{ importPreview.keys.join('、') || '无可导入数据' }}</p><p v-if="importPreview.includesSecrets" class="mt-1">备份包含加密密钥；仅勾选上方选项时才会恢复。</p><div class="mt-3 flex gap-2"><button class="rounded bg-personal-700 px-3 py-1.5 text-xs text-white hover:bg-personal-800" :disabled="importing" @click="confirmImport">确认覆盖导入</button><button class="rounded border border-gray-300 px-3 py-1.5 text-xs text-gray-700 hover:bg-white" @click="importPreview = null">取消</button></div></div>
         </div>
       </div>

@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict'
 import { buildModelEndpoints, extractModelIds } from '../src/utils/modelDiscovery.ts'
-import { buildAnalyticsContext } from '../src/utils/analyticsContext.ts'
+import { applicationStats, buildAnalyticsContext } from '../src/utils/analyticsContext.ts'
 import { chooseWinner, getVariantMetrics } from '../src/utils/abTestMetrics.ts'
 import { renderMarkdown, stripModelReasoning } from '../src/utils/markdown.ts'
 import { normalizeSuggestionSection, getSuggestionTargetLabel } from '../src/utils/suggestionTarget.ts'
@@ -35,6 +35,15 @@ assert.deepEqual(buildModelEndpoints('https://proxy.example/api/anthropic'), [
   'https://proxy.example/models',
 ])
 assert.deepEqual(extractModelIds({ data: [{ id: 'gpt-4o' }, { id: 'gpt-4o-mini' }, { id: 'gpt-4o' }] }), ['gpt-4o', 'gpt-4o-mini'])
+
+const funnel = [
+  ...Array.from({ length: 7 }, () => ({ currentStatus: 'applied' })),
+  { currentStatus: 'interviewing' }, { currentStatus: 'offer' },
+  { currentStatus: 'rejected', statusHistory: [{ toStatus: 'interviewing' }, { toStatus: 'interviewing' }] },
+  { currentStatus: 'pending' }, { currentStatus: 'expired', statusHistory: [{ toStatus: 'pending' }] },
+]
+assert.deepEqual(applicationStats(funnel), { sent: 10, viewed: 3, interviewed: 3, offered: 1 })
+assert.equal(buildAnalyticsContext(funnel, []).applications.length, 10)
 
 const context = buildAnalyticsContext([
   { company: 'A', position: 'Frontend', channel: 'manual', currentStatus: 'interviewing', appliedDate: '2026-07-01' },

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { protectKey, unlockKey, lockKey, protectedKeyExists } from '@/api'
 import { useAppStore } from '@/stores/app'
 import {
   Settings, Save, RotateCcw, Cpu, Thermometer, Hash,
@@ -8,6 +9,28 @@ import {
 
 const store = useAppStore()
 const config = ref({ ...store.modelConfig } as any)
+const protectedKey = ref(protectedKeyExists())
+const password = ref('')
+const keyMessage = ref('')
+async function changeProtection(action: 'protect' | 'lock' | 'unlock') {
+  if (saving.value) return
+  saving.value = true
+  try {
+    if (action === 'protect') {
+      if (protectedKey.value && !confirm('替换已有的加密密钥？请确认已保存原密钥。')) return
+      await protectKey({ ...config.value }, password.value)
+    } else if (action === 'unlock') await unlockKey(password.value)
+    else lockKey()
+    protectedKey.value = protectedKeyExists()
+    await store.fetchModelConfig()
+    keyMessage.value = action === 'lock' ? '密钥已锁定' : '密钥已在当前标签页解锁'
+  } catch (error) {
+    keyMessage.value = (error as Error).message
+  } finally {
+    password.value = ''
+    saving.value = false
+  }
+}
 const showAdvanced = ref(false)
 const saving = ref(false)
 const testing = ref(false)
@@ -177,7 +200,13 @@ async function fetchModels() {
         </div>
         <div class="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
           <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-          <p>个人离线版会将模型配置和 API 密钥保存在当前浏览器本地。点击“保存配置”完成保存后刷新页面会自动恢复，不需要重新填写。请只在自己的受控设备上使用；清除浏览器数据或执行本地数据重置后，配置和密钥将被移除。</p>
+          <p>个人离线版会将模型配置和 API 密钥保存在当前浏览器本地。普通保存使用明文，保存后刷新页面会自动恢复。若要加密，请在测试连接或获取模型之前先点击“加密保存”。加密后刷新需输入口令，口令丢失无法找回。清除浏览器数据会删除配置。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <input v-model="password" type="password" autocomplete="new-password" aria-label="本地保护口令" placeholder="本地保护口令（至少 8 位）" class="min-w-0 flex-1 rounded border p-2" />
+          <button class="rounded bg-personal-700 p-2 text-white disabled:opacity-50" :disabled="saving || !config.apiKey || password.length < 8" @click="changeProtection('protect')">加密保存</button>
+          <button v-if="protectedKey" class="rounded border p-2" :disabled="saving" @click="changeProtection(store.modelConfig?.apiKey ? 'lock' : 'unlock')">{{ store.modelConfig?.apiKey ? '锁定密钥' : '解锁密钥' }}</button>
+          <p role="status" class="w-full text-gray-600">{{ keyMessage }}</p>
         </div>
       </div>
     </div>

@@ -128,6 +128,8 @@ export interface Application {
   jobUrl?: string
   jobDescription?: string
   resumeId?: string
+  submittedResume?: Resume
+  submittedAt?: string
   jobId?: string
   currentStatus: ApplicationStatus
   matchScore?: number

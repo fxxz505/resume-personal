@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useRouter } from 'vue-router'
+import { wasSubmitted } from '@/utils/analyticsContext'
 import { useAppStore } from '@/stores/app'
 import { kanbanStatusConfig } from '@/constants/kanbanConfig'
 import { displayJobSource } from '@/utils/jobPresentation'
@@ -9,12 +11,27 @@ import {
 } from 'lucide-vue-next'
 
 const store = useAppStore()
+const router = useRouter()
+const chosenResume = ref('')
+
+async function restoreSubmittedCopy() {
+  const saved = selectedApp.value?.submittedResume
+  if (!saved || store.loading.submitting) return
+  const copy = await store.createResume({ ...saved, title: `${saved.title} · 投递副本` })
+  await router.push({ name: 'workspace', query: { resumeId: copy.id } })
+}
 const viewMode = ref<'list' | 'timeline'>('list')
 
 const filterStatus = ref<ApplicationStatus | 'all'>('all')
+const query = ref('')
+const hasFilters = computed(() => filterStatus.value !== 'all' || !!query.value.trim())
 const filteredApps = computed(() => {
-  if (filterStatus.value === 'all') return store.applications
-  return store.applications.filter(a => a.currentStatus === filterStatus.value)
+  const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return store.applications.filter(app => {
+    if (filterStatus.value !== 'all' && app.currentStatus !== filterStatus.value) return false
+    const text = `${app.position} ${displayApplicationMeta(app)}`.toLowerCase()
+    return terms.every(term => text.includes(term))
+  })
 })
 
 const statusOptions = [
@@ -25,6 +42,7 @@ const statusOptions = [
   { value: 'interviewing', label: '面试中' },
   { value: 'offer', label: 'Offer' },
   { value: 'rejected', label: '已拒绝' },
+  { value: 'expired', label: '已过期' },
 ]
 
 const selectedApp = ref<Application | null>(null)
@@ -36,6 +54,7 @@ const appReminders = computed(() => selectedApp.value
   : [])
 
 function openDetail(app: Application) {
+  chosenResume.value = app.resumeId || ''
   selectedApp.value = app
   showDetail.value = true
 }
@@ -66,12 +85,12 @@ async function submitAddApp() {
 
 // 详情弹窗中可切换的状态列表
 const detailStatusOptions: ApplicationStatus[] = [
-  'pending', 'applied', 'viewed', 'interviewing', 'offer', 'rejected',
+  'pending', 'applied', 'viewed', 'interviewing', 'offer', 'rejected', 'expired',
 ]
 
 // 切换投递状态
 async function changeStatus(appId: string, status: ApplicationStatus) {
-  await store.updateApplicationStatus(appId, status)
+  await store.updateApplicationStatus(appId, status, 'manual', chosenResume.value)
   // 同步刷新当前选中项
   if (selectedApp.value && selectedApp.value.id === appId) {
     const updated = store.applications.find(a => a.id === appId)
@@ -126,7 +145,7 @@ function displayApplicationMeta(app: Application) {
   return [app.company, app.location, displayApplicationSource(app)].filter(Boolean).join(' · ')
 }
 
-const timelineApps = computed(() => [...store.applications].sort((a, b) => new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime()))
+const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime()))
 </script>
 
 <template>
@@ -153,6 +172,12 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
     </div>
 
     <!-- 筛选器 -->
+    <div class="mb-3 flex items-center gap-3 text-xs">
+      <input v-model="query" type="search" aria-label="搜索投递记录" placeholder="搜索公司、岗位、地点或渠道"
+        class="min-w-0 flex-1 rounded-md border border-gray-200 px-3 py-2 focus:border-personal-500" />
+      <span role="status" class="text-gray-500">{{ filteredApps.length }} 条</span>
+      <button v-if="hasFilters" class="text-personal-700 hover:underline" @click="query = ''; filterStatus = 'all'">清除筛选</button>
+    </div>
     <div class="mb-4 flex items-center gap-2 overflow-x-auto scrollbar-thin">
       <Filter class="h-3 w-3 shrink-0 text-gray-400" />
       <button
@@ -160,7 +185,8 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
         :key="opt.value"
         class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
         :class="filterStatus === opt.value ? 'bg-personal-700 text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'"
-        @click="filterStatus = opt.value as any"
+        :aria-pressed="filterStatus === opt.value"
+        @click="filterStatus = opt.value as ApplicationStatus | 'all'"
       >
         {{ opt.label }}
       </button>
@@ -174,7 +200,11 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
     <template v-else>
 
     <!-- 列表视图 -->
-    <div v-if="viewMode === 'list'" class="space-y-2">
+    <div v-if="!filteredApps.length" class="flex flex-col items-center justify-center py-16 text-gray-500">
+      <List class="h-10 w-10" />
+      <p class="mt-2 text-xs">{{ hasFilters ? '没有符合筛选条件的投递记录' : '暂无投递记录' }}</p>
+    </div>
+    <div v-else-if="viewMode === 'list'" class="space-y-2">
       <div
         v-for="app in filteredApps"
         :key="app.id"
@@ -198,7 +228,7 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
           </div>
           <div class="text-right">
             <p class="text-[10px]">匹配度</p>
-            <p class="font-medium" :class="app.matchScore && app.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ app.matchScore }}%</p>
+            <p class="font-medium" :class="app.matchScore && app.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ app.matchScore == null ? '—' : `${app.matchScore}%` }}</p>
           </div>
           <div class="text-right">
             <p class="text-[10px]">投递日期</p>
@@ -218,10 +248,6 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
         <ChevronRight class="hidden h-4 w-4 text-gray-300" />
       </div>
 
-      <div v-if="filteredApps.length === 0" class="flex flex-col items-center justify-center py-16 text-gray-300">
-        <List class="h-10 w-10" />
-        <p class="mt-2 text-xs">暂无投递记录</p>
-      </div>
     </div>
 
     <!-- 时间线视图 -->
@@ -296,7 +322,7 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
             </div>
             <div class="rounded bg-gray-50 p-2">
               <p class="text-gray-400">匹配度</p>
-              <p class="font-medium" :class="selectedApp.matchScore && selectedApp.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ selectedApp.matchScore }}%</p>
+              <p class="font-medium" :class="selectedApp.matchScore && selectedApp.matchScore >= 85 ? 'text-green-600' : 'text-amber-600'">{{ selectedApp.matchScore == null ? '—' : `${selectedApp.matchScore}%` }}</p>
             </div>
           </div>
 
@@ -340,12 +366,29 @@ const timelineApps = computed(() => [...store.applications].sort((a, b) => new D
             </div>
           </section>
 
+          <section class="mt-4 rounded-md border border-gray-200 p-3 text-xs">
+            <h3 class="mb-2 font-semibold text-gray-800">投递版本</h3>
+            <template v-if="selectedApp.submittedResume">
+              <p>{{ selectedApp.submittedResume.title }} · {{ selectedApp.appliedDate }}</p>
+              <p class="mt-1 text-gray-500">已保存投递时的正文与模板。修改或删除原简历不会改变此快照。</p>
+              <button class="mt-2 text-personal-700 hover:underline" :disabled="store.loading.submitting" @click="restoreSubmittedCopy">创建副本并在工作台查看</button>
+            </template>
+            <p v-else-if="wasSubmitted(selectedApp)" class="text-gray-500">版本未知 · 这次投递未保存简历快照</p>
+            <template v-else>
+              <select v-model="chosenResume" aria-label="选择投递简历" class="w-full rounded border border-gray-200 p-2">
+                <option value="">外部简历或版本未知</option>
+                <option v-for="resume in store.resumes" :key="resume.id" :value="resume.id">{{ resume.title }}</option>
+              </select>
+              <p class="mt-2 text-gray-500">首次标记已投递或后续进度时，保存所选简历的已保存版本，不含未保存草稿。</p>
+            </template>
+          </section>
           <!-- 状态变更按钮 -->
           <div class="mt-4">
             <p class="mb-2 text-xs font-medium text-gray-700">变更状态</p>
             <div class="flex flex-wrap gap-1.5" role="group" aria-label="Manual application status">
               <button
                 v-for="status in detailStatusOptions"
+                :disabled="status === selectedApp.currentStatus || (status === 'pending' && wasSubmitted(selectedApp))"
                 :key="status"
                 class="rounded px-2 py-1 text-[10px] font-medium transition"
                 :class="selectedApp.currentStatus === status

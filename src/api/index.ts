@@ -3,6 +3,7 @@
  * 所有数据操作基于 localStorage，无需后端服务
  * 保留与原 HTTP 版本相同的接口签名，store 层无需修改
  */
+import { encryptLocalSecret, decryptLocalSecret, type EncryptedSecret } from '@/utils/localSecretVault'
 import { ApiError, ErrorCodes } from './http'
 import type { ApiResponse } from './http'
 import type {
@@ -16,7 +17,8 @@ import {
   STORAGE_KEYS, getItem, setItem, genId, delay,
   initSampleData, computeDashboard,
 } from './localDb'
-import { buildAnalyticsContext } from '@/utils/analyticsContext'
+import { CURRENT_LOCAL_SCHEMA_VERSION } from '@/utils/localDataMaintenance'
+import { applicationStats, buildAnalyticsContext, wasSubmitted } from '@/utils/analyticsContext'
 import { buildModelEndpoints, extractModelIds } from '@/utils/modelDiscovery'
 import { chooseWinner } from '@/utils/abTestMetrics'
 import { cleanLegacyExtensionField, cleanLegacyExtensionSalary, isExtensionSource } from '@/utils/jobPresentation'
@@ -73,6 +75,9 @@ function mapApplication(raw: any): Application {
     channel: raw.channel || 'manual',
     jobUrl: raw.jobUrl,
     jobDescription: legacyExtension ? cleanLegacyExtensionField(raw.jobDescription, 6000) : raw.jobDescription,
+    jobId: raw.jobId,
+    submittedAt: raw.submittedAt,
+    submittedResume: raw.submittedResume,
     resumeId: raw.resumeId != null ? String(raw.resumeId) : undefined,
     currentStatus: (raw.currentStatus || 'applied') as ApplicationStatus,
     matchScore: raw.matchScore,
@@ -446,9 +451,47 @@ function providerBaseUrl(config: ModelConfig): string {
   return (config.customEndpoint || config.baseUrl || PROVIDER_BASE_URLS[config.provider] || '').trim().replace(/\/+$/, '')
 }
 
+let sessionSecret: { ciphertext: string; key: string; endpoint: string } | undefined
+
+export function protectedKeyExists() {
+  return !!getItem<EncryptedSecret | null>(STORAGE_KEYS.encryptedModelSecret, null)
+}
+
+export async function protectKey(config: ModelConfig, password: string) {
+  const key = config.apiKey.trim()
+  if (!key || !providerBaseUrl(config)) throw new Error('请先填写密钥和接口地址。')
+  const endpoint = providerBaseUrl(config)
+  const payload = await encryptLocalSecret(JSON.stringify({ key, endpoint }), password)
+  const before = localStorage.getItem(STORAGE_KEYS.modelConfig)
+  setItem(STORAGE_KEYS.modelConfig, { ...config, apiKey: '' })
+  try {
+    setItem(STORAGE_KEYS.encryptedModelSecret, payload)
+  } catch (error) {
+    if (before === null) localStorage.removeItem(STORAGE_KEYS.modelConfig)
+    else localStorage.setItem(STORAGE_KEYS.modelConfig, before)
+    throw error
+  }
+  sessionSecret = { ciphertext: payload.ciphertext, key, endpoint }
+}
+
+export async function unlockKey(password: string) {
+  const payload = getItem<EncryptedSecret | null>(STORAGE_KEYS.encryptedModelSecret, null)
+  if (!payload) throw new Error('未找到已加密的密钥。')
+  const { key, endpoint } = JSON.parse(await decryptLocalSecret(payload, password))
+  if (!key || endpoint !== providerBaseUrl(getActiveModelConfig())) throw new Error('请先保存加密时使用的接口地址。')
+  sessionSecret = { ciphertext: payload.ciphertext, key, endpoint }
+}
+
+export function lockKey() {
+  sessionSecret = undefined
+}
+
 /** Single source of truth used by every AI feature and readiness check. */
 export function getActiveModelConfig(): ModelConfig {
-  return mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
+  const config = mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {}))
+  const payload = getItem<EncryptedSecret | null>(STORAGE_KEYS.encryptedModelSecret, null)
+  if (payload) config.apiKey = sessionSecret && sessionSecret.ciphertext === payload.ciphertext && sessionSecret.endpoint === providerBaseUrl(config) ? sessionSecret.key : ''
+  return config
 }
 
 export function isModelConfigComplete(config: ModelConfig | null | undefined): boolean {
@@ -1018,14 +1061,22 @@ const ANTHROPIC_MODELS = [
 export const modelConfigApi = {
   /** 获取模型配置 */
   async get(): Promise<ApiResponse<ModelConfig>> {
-    return { code: 0, message: 'success', data: mapModelConfig(getItem<any>(STORAGE_KEYS.modelConfig, {})), timestamp: Date.now() }
+    return { code: 0, message: 'success', data: getActiveModelConfig(), timestamp: Date.now() }
   },
 
   /** 更新模型配置 */
   async update(config: Partial<ModelConfig>): Promise<ApiResponse<{ configId: string; updatedAt: string }>> {
     const current = getItem<any>(STORAGE_KEYS.modelConfig, {})
     const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : current.apiKey
-    setItem(STORAGE_KEYS.modelConfig, { ...current, ...config, apiKey })
+    if (protectedKeyExists()) {
+      if (apiKey && (apiKey !== getActiveModelConfig().apiKey || providerBaseUrl({ ...current, ...config }) !== sessionSecret?.endpoint)) {
+        throw new Error('密钥或接口已改变，请使用口令重新加密保存。')
+      }
+      if (!apiKey) lockKey()
+      setItem(STORAGE_KEYS.modelConfig, { ...current, ...config, apiKey: null })
+    } else {
+      setItem(STORAGE_KEYS.modelConfig, { ...current, ...config, apiKey })
+    }
     return { code: 0, message: 'success', data: { configId: 'local', updatedAt: new Date().toISOString() }, timestamp: Date.now() }
   },
 
@@ -1116,6 +1167,18 @@ export const migrationApi = {
 
 // ========== 投递追踪 API ==========
 
+// Freeze the saved resume only on first submission. Never infer a version for legacy records.
+function freezeSubmission(app: Application) {
+  if (!wasSubmitted(app) || app.submittedAt) return
+  const now = new Date()
+  app.submittedAt = now.toISOString()
+  app.appliedDate = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  if (!app.resumeId) return
+  const resume = getItem<Resume[]>(STORAGE_KEYS.resumes, []).find(item => item.id === app.resumeId)
+  if (!resume) throw new ApiError(ErrorCodes.NOT_FOUND, '简历已不存在，请重新选择投递版本。', 404)
+  app.submittedResume = mapResume(resume)
+}
+
 export const trackingApi = {
   /** 投递列表 */
   async list(): Promise<ApiResponse<Application[]>> {
@@ -1126,6 +1189,8 @@ export const trackingApi = {
   async create(data: Partial<Application>): Promise<ApiResponse<Application>> {
     const application = mapApplication({ ...data, id: genId(), appliedDate: data.appliedDate || new Date().toISOString().slice(0, 10), currentStatus: data.currentStatus || 'pending', statusHistory: [{ fromStatus: null, toStatus: data.currentStatus || 'pending', changeSource: 'manual', changedAt: new Date().toISOString() }] })
     const list = getItem<any[]>(STORAGE_KEYS.applications, [])
+    freezeSubmission(application)
+    if (data.appliedDate) application.appliedDate = data.appliedDate
     list.unshift(application)
     setItem(STORAGE_KEYS.applications, list)
     return { code: 0, message: 'success', data: application, timestamp: Date.now() }
@@ -1137,9 +1202,18 @@ export const trackingApi = {
     const index = list.findIndex(item => String(item.id) === String(id))
     if (index === -1) throw new ApiError(ErrorCodes.NOT_FOUND, '投递记录不存在', 404)
     const currentStatus = data.newStatus || data.currentStatus || list[index].currentStatus
-    const history = list[index].statusHistory || []
+    const previous = mapApplication(list[index])
+    const history = [...(list[index].statusHistory || [])]
     if (currentStatus !== list[index].currentStatus) history.push({ fromStatus: list[index].currentStatus, toStatus: currentStatus, changeSource: 'manual', changedAt: new Date().toISOString() })
     const updated = mapApplication({ ...list[index], ...data, currentStatus, statusHistory: history })
+    if (wasSubmitted(previous)) {
+      updated.resumeId = previous.resumeId
+      updated.submittedAt = previous.submittedAt
+      updated.submittedResume = previous.submittedResume
+      updated.appliedDate = previous.appliedDate
+    } else {
+      freezeSubmission(updated)
+    }
     list[index] = updated
     setItem(STORAGE_KEYS.applications, list)
     return { code: 0, message: 'success', data: updated, timestamp: Date.now() }
@@ -1817,13 +1891,18 @@ ${resumeText}
 
 // ========== 数据导入导出 API ==========
 
+function backupKey(key: string, includeSecrets = false) {
+  if (['initialized', 'autoBackups', 'apiKeys', 'modelConfig'].includes(key)) return false
+  return key !== 'encryptedModelSecret' || includeSecrets
+}
+
 export const dataApi = {
   /** 导出全部数据 */
   async exportAll(options: { includeSecrets?: boolean } = {}): Promise<ApiResponse<Record<string, any>>> {
     await delay(200)
     const data: Record<string, any> = {}
     Object.entries(STORAGE_KEYS).forEach(([key, storageKey]) => {
-      if (key === 'initialized' || (!options.includeSecrets && (key === 'modelConfig' || key === 'apiKeys' || key === 'encryptedModelSecret'))) return
+      if (!backupKey(key, options.includeSecrets)) return
       try {
         data[key] = JSON.parse(localStorage.getItem(storageKey) || 'null')
       } catch {
@@ -1832,15 +1911,35 @@ export const dataApi = {
     })
     data.__exportedAt = new Date().toISOString()
     data.__version = '1.1'
-    data.__includesSecrets = Boolean(options.includeSecrets)
+    data.__includesSecrets = Boolean(data.encryptedModelSecret)
     return { code: 0, message: 'success', data, timestamp: Date.now() }
   },
 
   async previewImport(data: Record<string, any>): Promise<ApiResponse<{ keys: string[]; records: number; includesSecrets: boolean }>> {
     if (!data || typeof data !== 'object') throw new ApiError(ErrorCodes.PARAM_INVALID, '备份文件格式错误。', 400)
-    const keys = Object.keys(STORAGE_KEYS).filter(key => key !== 'initialized' && data[key] !== undefined && data[key] !== null)
+    const keys = Object.keys(STORAGE_KEYS).filter(key => backupKey(key, true) && data[key] != null)
+    const invalid = () => new ApiError(ErrorCodes.PARAM_INVALID, '备份结构不完整或版本不支持，未修改本地数据。', 400)
+    if (!keys.length || Array.isArray(data) || (data.schemaVersion != null && (!Number.isInteger(data.schemaVersion) || data.schemaVersion > CURRENT_LOCAL_SCHEMA_VERSION))) throw invalid()
+    for (const key of keys) {
+      if (key === 'favoriteJobs') {
+        if (!Array.isArray(data[key]) || !data[key].every((id: unknown) => typeof id === 'string')) throw invalid()
+        continue
+      }
+      if (['currentResumeId', 'schemaVersion', 'workspaceDrafts', 'suggestionUndo', 'encryptedModelSecret'].includes(key)) continue
+      if (!Array.isArray(data[key]) || data[key].some((row: unknown) => !row || typeof row !== 'object' || Array.isArray(row))) throw invalid()
+    }
+    const secret = data.encryptedModelSecret
+    if (secret && (secret.version !== 1 || ![secret.iv, secret.salt, secret.ciphertext].every(v => typeof v === 'string' && v.length))) throw invalid()
+    const snapshots = (data.applications || []).map((app: Application) => app.submittedResume).filter(Boolean)
+    for (const resume of [...(data.resumes || []), ...snapshots]) {
+      if (!resume.id || !resume.content?.basicInfo || !Array.isArray(resume.content.projects) || !Array.isArray(resume.content.experience)) throw invalid()
+    }
+    for (const app of data.applications || []) {
+      if (!app.id || !['pending', 'applied', 'viewed', 'interviewing', 'offer', 'rejected', 'expired'].includes(app.currentStatus)) throw invalid()
+      if (app.statusHistory != null && (!Array.isArray(app.statusHistory) || app.statusHistory.some((entry: any) => !entry?.toStatus))) throw invalid()
+    }
     const records = keys.reduce((total, key) => total + (Array.isArray(data[key]) ? data[key].length : 1), 0)
-    return { code: 0, message: 'success', data: { keys, records, includesSecrets: Boolean(data.__includesSecrets) }, timestamp: Date.now() }
+    return { code: 0, message: 'success', data: { keys, records, includesSecrets: Boolean(data.encryptedModelSecret) }, timestamp: Date.now() }
   },
 
   async createAutoBackup(): Promise<ApiResponse<{ createdAt: string }>> {
@@ -1869,14 +1968,27 @@ export const dataApi = {
   async importAll(data: Record<string, any>, options: { includeSecrets?: boolean } = {}): Promise<ApiResponse<{ imported: number }>> {
     await delay(300)
     if (!data || typeof data !== 'object') throw new ApiError(ErrorCodes.PARAM_INVALID, '数据格式错误', 400)
+    const preview = await dataApi.previewImport(data)
+    const changes = preview.data.keys.filter(key => backupKey(key, options.includeSecrets)).map(key => {
+      const storageKey = STORAGE_KEYS[key as keyof typeof STORAGE_KEYS]
+      return { storageKey, before: localStorage.getItem(storageKey), after: JSON.stringify(data[key]) }
+    })
+    if (!changes.length) throw new Error('未选择可恢复的数据。')
+    // Write shrinking entries first; reverse order frees space before rollback restores larger values.
+    changes.sort((a, b) => (a.after.length - (a.before?.length || 0)) - (b.after.length - (b.before?.length || 0)))
     let imported = 0
-    Object.entries(STORAGE_KEYS).forEach(([key, storageKey]) => {
-      if (key === 'initialized' || (!options.includeSecrets && (key === 'modelConfig' || key === 'apiKeys' || key === 'encryptedModelSecret'))) return
-      if (data[key] !== undefined && data[key] !== null) {
-        localStorage.setItem(storageKey, JSON.stringify(data[key]))
+    try {
+      for (const change of changes) {
+        localStorage.setItem(change.storageKey, change.after)
         imported++
       }
-    })
+    } catch (error) {
+      for (const { storageKey, before } of changes.slice(0, imported).reverse()) {
+        if (before === null) localStorage.removeItem(storageKey)
+        else localStorage.setItem(storageKey, before)
+      }
+      throw error
+    }
     return { code: 0, message: 'success', data: { imported }, timestamp: Date.now() }
   },
 
@@ -2244,12 +2356,7 @@ export const abTestApi = {
     const applications = getItem<any[]>(STORAGE_KEYS.applications, []).map(mapApplication)
     const statsFor = (resumeId: string) => {
       const related = applications.filter((application) => String(application.resumeId) === String(resumeId))
-      return {
-        sent: related.length,
-        viewed: related.filter((application) => ['viewed', 'interviewing', 'offer'].includes(application.currentStatus)).length,
-        interviewed: related.filter((application) => ['interviewing', 'offer'].includes(application.currentStatus)).length,
-        offered: related.filter((application) => application.currentStatus === 'offer').length,
-      }
+      return applicationStats(related)
     }
     test.stats = { a: statsFor(test.variantA.resumeId), b: statsFor(test.variantB.resumeId) }
     test.winner = chooseWinner(test.stats.a, test.stats.b)

@@ -6,6 +6,7 @@
 import type {
   Resume, Application, JobListing, ModelConfig, ApiKey, ApplicationStatus,
 } from '@/types'
+import { applicationStats, reached, wasSubmitted } from '@/utils/analyticsContext'
 import { CURRENT_LOCAL_SCHEMA_VERSION, migrateLocalData } from '@/utils/localDataMaintenance'
 
 // ========== 存储键名 ==========
@@ -163,11 +164,8 @@ export function resetSampleData(): void {
 
 /** 根据投递记录动态计算仪表盘数据 */
 export function computeDashboard(applications: Application[]): any {
-  const totalApplications = applications.length
-  const totalInterviews = applications.filter((a) =>
-    ['interviewing', 'offer'].includes(a.currentStatus),
-  ).length
-  const totalOffers = applications.filter((a) => a.currentStatus === 'offer').length
+  const submitted = applications.filter(wasSubmitted)
+  const { sent: totalApplications, interviewed: totalInterviews, offered: totalOffers } = applicationStats(submitted)
 
   const interviewRate = totalApplications > 0 ? totalInterviews / totalApplications : 0
   const offerRate = totalApplications > 0 ? totalOffers / totalApplications : 0
@@ -184,11 +182,11 @@ export function computeDashboard(applications: Application[]): any {
 
   // 渠道效果
   const channelMap = new Map<string, { count: number; interviews: number; offers: number }>()
-  applications.forEach((a) => {
+  submitted.forEach((a) => {
     const cur = channelMap.get(a.channel) || { count: 0, interviews: 0, offers: 0 }
     cur.count += 1
-    if (['interviewing', 'offer'].includes(a.currentStatus)) cur.interviews += 1
-    if (a.currentStatus === 'offer') cur.offers += 1
+    if (reached(a, 'interviewing', 'offer')) cur.interviews += 1
+    if (reached(a, 'offer')) cur.offers += 1
     channelMap.set(a.channel, cur)
   })
   const channelEffectiveness = Array.from(channelMap.entries()).map(([channel, v]) => ({
@@ -199,7 +197,7 @@ export function computeDashboard(applications: Application[]): any {
   }))
 
   // 周趋势（近 5 周）
-  const weeklyTrend = buildWeeklyTrend(applications)
+  const weeklyTrend = buildWeeklyTrend(submitted)
 
   return {
     summary: {
@@ -224,13 +222,15 @@ function buildWeeklyTrend(applications: Application[]): { week: string; count: n
   for (let i = 4; i >= 0; i--) {
     const end = new Date(now)
     end.setDate(end.getDate() - i * 7)
+    end.setHours(23, 59, 59, 999)
     const start = new Date(end)
+    start.setHours(0, 0, 0, 0)
     start.setDate(start.getDate() - 6)
     const label = `${start.getMonth() + 1}/${start.getDate()}-${end.getMonth() + 1}/${end.getDate()}`
     weeks.push({ week: label, count: 0, start, end })
   }
   applications.forEach((a) => {
-    const d = new Date(a.appliedDate)
+    const d = new Date(a.appliedDate.length === 10 ? `${a.appliedDate}T00:00:00` : a.appliedDate)
     for (const w of weeks) {
       if (d >= w.start && d <= w.end) {
         w.count += 1
