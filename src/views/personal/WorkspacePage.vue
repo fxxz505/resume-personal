@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import EntryActions from '@/components/EntryActions.vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import {
@@ -283,6 +284,8 @@ function applyHistorySnapshot(index: number) {
   applyingHistory = true
   if (historyTimer) clearTimeout(historyTimer)
   if (draftTimer) clearTimeout(draftTimer)
+  structureRevision++
+  assistantTargetKey.value = 'basicInfo.summary'
   historyIndex.value = index
   editContent.value = cloneContent(snapshot)
   if (hasUnsavedChanges.value) persistWorkspaceDraft()
@@ -545,6 +548,7 @@ async function runAssistantAction(
   instruction = '',
 ) {
   if (fieldOptimizing.value || fieldApplying.value) return
+  const sourceRevision = structureRevision
   const previousDraft = fieldOptimizationDraft.value
   const sourceId = selectedResumeId.value
   const before = target.getValue().trim()
@@ -560,7 +564,7 @@ async function runAssistantAction(
         ? await store.compressSection(target.section, source, instruction)
         : await store.rewriteSection(target.section, source, instruction)
     if (previousDraft !== fieldOptimizationDraft.value) return
-    if (sourceId !== selectedResumeId.value || context !== buildAssistantContext(target) || findEditableAiTarget(target.key)?.getValue().trim() !== before) {
+    if (sourceRevision !== structureRevision || sourceId !== selectedResumeId.value || context !== buildAssistantContext(target) || findEditableAiTarget(target.key)?.getValue().trim() !== before) {
       toast.error('简历或原文已变更，请重新生成建议')
       return
     }
@@ -793,20 +797,60 @@ async function ignoreSuggestion(suggestionId: string) {
   }
 }
 
-/** 添加工作经历 */
-function addExperience() {
-  editContent.value.experience.push({
-    company: '',
-    position: '',
-    startDate: '',
-    endDate: '',
-    bullets: [''],
-  })
+const entryFields = {
+  experience: ['exp', 'company'], education: ['edu', 'school'], projects: ['proj', 'name'],
+} as const
+type EntryGroup = keyof typeof entryFields
+let structureRevision = 0
+const deletion = ref<{ group: EntryGroup; index: number; snapshot: ResumeContent }>()
+const restorableGroup = computed(() => {
+  const last = deletion.value
+  return last && last.snapshot === history.value[historyIndex.value] && !pendingEdit.value ? last.group : null
+})
+function restoreDeletion() {
+  if (!restorableGroup.value || !deletion.value) return
+  const { group, index } = deletion.value
+  undoEdit()
+  focusEntry(group, index)
 }
 
-/** 删除工作经历 */
-function removeExperience(idx: number) {
-  editContent.value.experience.splice(idx, 1)
+// Keep the last keystrokes and each structural change in separate undo steps.
+function changeStructure(change: () => void) {
+  recordEdit()
+  change()
+  recordEdit()
+  structureRevision++
+  assistantTargetKey.value = 'basicInfo.summary'
+}
+function focusEntry(group: EntryGroup, index: number) {
+  const [prefix, field] = entryFields[group]
+  nextTick(() => {
+    const input = document.getElementById(`${prefix}-${index}-${field}`)
+    input?.focus({ preventScroll: true })
+    input?.scrollIntoView({ block: 'center' })
+  })
+}
+function moveEntry(group: EntryGroup, index: number, step: -1 | 1) {
+  const entries = editContent.value[group]
+  const target = index + step
+  if (!entries[index] || !entries[target]) return
+  changeStructure(() => entries.splice(target, 0, ...entries.splice(index, 1)))
+  focusEntry(group, target)
+}
+function removeEntry(group: EntryGroup, index: number) {
+  changeStructure(() => editContent.value[group].splice(index, 1))
+  deletion.value = { group, index, snapshot: history.value[historyIndex.value] }
+  nextTick(() => document.getElementById('restore-entry')?.focus())
+}
+function addEntry(group: EntryGroup) {
+  const empty = {
+    experience: { company: '', position: '', startDate: '', endDate: '', bullets: [''] },
+    education: { school: '', major: '', degree: '', startDate: '', endDate: '', gpa: '' },
+    projects: { name: '', role: '', description: '', result: '' },
+  }
+  const entries = editContent.value[group]
+  changeStructure(() => entries.push(empty[group]))
+  focusEntry(group, entries.length - 1)
 }
 
 /** 为指定工作经历添加一条 bullet */
@@ -814,44 +858,12 @@ function addBullet(expIdx: number) {
   if (!Array.isArray(editContent.value.experience[expIdx].bullets)) {
     editContent.value.experience[expIdx].bullets = []
   }
-  editContent.value.experience[expIdx].bullets.push('')
+  changeStructure(() => editContent.value.experience[expIdx].bullets.push(''))
 }
 
 /** 删除指定工作经历的某条 bullet */
 function removeBullet(expIdx: number, bulletIdx: number) {
-  editContent.value.experience[expIdx].bullets.splice(bulletIdx, 1)
-}
-
-/** 添加教育背景 */
-function addEducation() {
-  editContent.value.education.push({
-    school: '',
-    major: '',
-    degree: '',
-    startDate: '',
-    endDate: '',
-    gpa: '',
-  })
-}
-
-/** 删除教育背景 */
-function removeEducation(idx: number) {
-  editContent.value.education.splice(idx, 1)
-}
-
-/** 添加项目经历 */
-function addProject() {
-  editContent.value.projects.push({
-    name: '',
-    role: '',
-    description: '',
-    result: '',
-  })
-}
-
-/** 删除项目经历 */
-function removeProject(idx: number) {
-  editContent.value.projects.splice(idx, 1)
+  changeStructure(() => editContent.value.experience[expIdx].bullets.splice(bulletIdx, 1))
 }
 
 /** 技能编辑相关状态 */
@@ -1180,19 +1192,19 @@ const stats = computed(() => [
                 <FileText class="h-4 w-4 text-personal-600" />
                 <h3 id="editor-section-1" tabindex="-1" class="text-sm font-bold text-gray-800">工作经历</h3>
               </div>
-              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addExperience">
+              <button v-if="restorableGroup === 'experience'" id="restore-entry" class="ml-auto mr-3 flex items-center gap-1 rounded-md bg-personal-50 px-3 py-2 text-xs text-personal-700" @click="restoreDeletion">
+                <Undo2 :size="15" /> 撤销删除
+              </button>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" id="add-experience" aria-label="添加工作经历" @click="addEntry('experience')">
                 <Plus class="h-3 w-3" /> 添加
               </button>
             </div>
             <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
-              <div class="mb-2 flex items-center justify-between">
-                <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input :id="`exp-${idx}-company`" v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                  <input :id="`exp-${idx}-position`" v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeExperience(Number(idx))">
-                  <Trash2 class="h-3.5 w-3.5" />
-                </button>
+              <EntryActions label="工作经历" :index="Number(idx)" :count="editContent.experience.length"
+                @move="moveEntry('experience', Number(idx), $event)" @remove="removeEntry('experience', Number(idx))" />
+              <div class="mb-2 grid grid-cols-2 gap-3">
+                <input :id="`exp-${idx}-company`" v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <input :id="`exp-${idx}-position`" v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="grid grid-cols-2 gap-3">
                 <input :id="`exp-${idx}-startDate`" v-model="exp.startDate" type="month" aria-label="工作开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
@@ -1227,19 +1239,19 @@ const stats = computed(() => [
                 <FileText class="h-4 w-4 text-personal-600" />
                 <h3 id="editor-section-2" tabindex="-1" class="text-sm font-bold text-gray-800">教育背景</h3>
               </div>
-              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addEducation">
+              <button v-if="restorableGroup === 'education'" id="restore-entry" class="ml-auto mr-3 flex items-center gap-1 rounded-md bg-personal-50 px-3 py-2 text-xs text-personal-700" @click="restoreDeletion">
+                <Undo2 :size="15" /> 撤销删除
+              </button>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" id="add-education" aria-label="添加教育背景" @click="addEntry('education')">
                 <Plus class="h-3 w-3" /> 添加
               </button>
             </div>
             <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
-              <div class="mb-2 flex items-center justify-between">
-                <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input :id="`edu-${idx}-school`" v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                  <input v-model="edu.major" placeholder="专业" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeEducation(Number(idx))">
-                  <Trash2 class="h-3.5 w-3.5" />
-                </button>
+              <EntryActions label="教育背景" :index="Number(idx)" :count="editContent.education.length"
+                @move="moveEntry('education', Number(idx), $event)" @remove="removeEntry('education', Number(idx))" />
+              <div class="mb-2 grid grid-cols-2 gap-3">
+                <input :id="`edu-${idx}-school`" v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <input v-model="edu.major" placeholder="专业" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="grid grid-cols-3 gap-3">
                 <input v-model="edu.degree" placeholder="学位 如 本科" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
@@ -1262,19 +1274,19 @@ const stats = computed(() => [
                 <FileText class="h-4 w-4 text-personal-600" />
                 <h3 id="editor-section-3" tabindex="-1" class="text-sm font-bold text-gray-800">项目经历</h3>
               </div>
-              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addProject">
+              <button v-if="restorableGroup === 'projects'" id="restore-entry" class="ml-auto mr-3 flex items-center gap-1 rounded-md bg-personal-50 px-3 py-2 text-xs text-personal-700" @click="restoreDeletion">
+                <Undo2 :size="15" /> 撤销删除
+              </button>
+              <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" id="add-projects" aria-label="添加项目经历" @click="addEntry('projects')">
                 <Plus class="h-3 w-3" /> 添加
               </button>
             </div>
             <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
-              <div class="mb-2 flex items-center justify-between">
-                <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input :id="`proj-${idx}-name`" v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                  <input v-model="proj.role" placeholder="担任角色 如 前端负责人" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                </div>
-                <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeProject(Number(idx))">
-                  <Trash2 class="h-3.5 w-3.5" />
-                </button>
+              <EntryActions label="项目经历" :index="Number(idx)" :count="editContent.projects.length"
+                @move="moveEntry('projects', Number(idx), $event)" @remove="removeEntry('projects', Number(idx))" />
+              <div class="mb-2 grid grid-cols-2 gap-3">
+                <input :id="`proj-${idx}-name`" v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                <input v-model="proj.role" placeholder="担任角色 如 前端负责人" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="mt-2">
                 <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目描述</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.description || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.description`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
