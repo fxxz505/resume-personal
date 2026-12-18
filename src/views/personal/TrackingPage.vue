@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { useFollowUps, type Period } from '@/composables/useFollowUps'
 import { useRouter } from 'vue-router'
+import { resumeWebLink } from '@/utils/resumePdf'
 import { wasSubmitted } from '@/utils/analyticsContext'
 import { useAppStore } from '@/stores/app'
 import { kanbanStatusConfig } from '@/constants/kanbanConfig'
@@ -101,30 +102,41 @@ function openDetail(app: Application) {
   showDetail.value = true
 }
 
-// 添加投递弹窗
 const showAddForm = ref(false)
-const newApp = ref({
-  jobDescription: '',
-  company: '',
-  position: '',
-  location: '',
-  salaryRange: '',
-  channel: 'boss',
-})
-
-async function submitAddApp() {
-  if (!newApp.value.company || !newApp.value.position) return
-  await store.addApplication({
-    company: newApp.value.company,
-    jobDescription: newApp.value.jobDescription,
-    position: newApp.value.position,
-    location: newApp.value.location,
-    salaryRange: newApp.value.salaryRange,
-    channel: newApp.value.channel as any,
-    currentStatus: 'pending',
-  })
-  newApp.value = { jobDescription: '', company: '', position: '', location: '', salaryRange: '', channel: 'boss' }
+const editingId = ref('')
+const formError = ref('')
+function jobFields(app?: Application) {
+  return {
+    company: app?.company ?? '', position: app?.position ?? '', location: app?.location ?? '',
+    salaryRange: app?.salaryRange ?? '', channel: app?.channel ?? 'manual',
+    jobDescription: app?.jobDescription ?? '', jobUrl: app?.jobUrl ?? '',
+  }
+}
+const newApp = ref(jobFields())
+function openForm(app?: Application) {
+  editingId.value = app?.id ?? ''
+  newApp.value = jobFields(app)
+  formError.value = ''
+  showDetail.value = false
+  showAddForm.value = true
+}
+function closeForm() {
   showAddForm.value = false
+  showDetail.value = Boolean(editingId.value)
+}
+async function submitAddApp() {
+  if (!newApp.value.company || !newApp.value.position || store.loading.submitting) return
+  if (newApp.value.jobUrl && !resumeWebLink(newApp.value.jobUrl)) {
+    formError.value = '请填写以 https:// 或 http:// 开头且不含账号密码的职位链接'
+    return
+  }
+  try {
+    if (editingId.value) selectedApp.value = await store.editApplication(editingId.value, newApp.value)
+    else await store.addApplication({ ...newApp.value, currentStatus: 'pending' })
+    closeForm()
+  } catch {
+    formError.value = '未能保存，输入已保留。请检查记录是否存在及本地存储空间。'
+  }
 }
 
 // 详情弹窗中可切换的状态列表
@@ -182,7 +194,8 @@ async function toggleReminder(item: ApplicationReminder) {
 
 // 打开职位链接
 function openJobUrl(url?: string) {
-  if (url) window.open(url, '_blank')
+  const safe = resumeWebLink(url)
+  if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
 }
 
 const channelLabels: Record<string, string> = {
@@ -191,7 +204,7 @@ const channelLabels: Record<string, string> = {
 
 // 时间线视图数据
 function displayApplicationSource(app: Application) {
-  return displayJobSource(app.channel) || channelLabels[app.channel] || '\u624b\u52a8\u5f55\u5165'
+  return channelLabels[app.channel] || displayJobSource(app.channel) || '\u624b\u52a8\u5f55\u5165'
 }
 
 function displayApplicationSalary(app: Application) {
@@ -200,6 +213,28 @@ function displayApplicationSalary(app: Application) {
 
 function displayApplicationMeta(app: Application) {
   return [app.company, app.location, displayApplicationSource(app)].filter(Boolean).join(' · ')
+}
+
+function exportList() {
+  const rows = [['公司', '职位', '城市', '薪资范围', '渠道', '状态', '投递日期', '下次跟进（本地时间）']]
+  const list = viewMode.value === 'timeline' ? timelineApps.value : filteredApps.value
+  for (const app of list) {
+    const task = nextTask(app.id)
+    rows.push([app.company, app.position, app.location, app.salaryRange, displayApplicationSource(app),
+      kanbanStatusConfig[app.currentStatus]?.title || app.currentStatus, wasSubmitted(app) ? app.appliedDate : '',
+      task ? new Date(task.remindAt).toLocaleString('zh-CN', { hour12: false }) : ''])
+  }
+  function cell(value: string) {
+    const text = String(value ?? '').replace(/[\r\n\t]+/g, ' ')
+    const prefix = /^\s*[=+@-]/.test(text) ? "'" : ''
+    return `"${prefix}${text.replace(/"/g, '""')}"`
+  }
+  const csv = rows.map(row => row.map(cell).join(',')).join('\r\n')
+  const anchor = document.createElement('a')
+  anchor.href = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
+  anchor.download = `投递清单-${list.length}条.csv`
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 10000)
 }
 
 const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime()))
@@ -222,7 +257,8 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
             <Clock class="h-3 w-3" /> 时间线
           </button>
         </div>
-        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" @click="showAddForm = true">
+        <button class="rounded-md border px-2 py-1.5 text-xs text-personal-700 disabled:opacity-40" :disabled="!filteredApps.length" title="仅导出当前筛选结果" @click="exportList">导出 CSV</button>
+        <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" @click="openForm()">
           <Plus class="h-3 w-3" /> 添加
         </button>
       </div>
@@ -369,7 +405,8 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
               <h2 id="application-detail-title" class="text-base font-bold text-gray-800">{{ selectedApp.position }}</h2>
               <p class="mt-0.5 text-xs text-gray-500">{{ selectedApp.company }} · {{ selectedApp.location }}</p>
             </div>
-            <button class="text-gray-400 hover:text-gray-600" @click="showDetail = false">
+            <button class="ml-auto mr-3 shrink-0 p-2 text-sm text-personal-700" @click="openForm(selectedApp)">编辑岗位</button>
+            <button aria-label="关闭详情" class="p-2 text-gray-400 hover:text-gray-600" @click="showDetail = false">
               <X class="h-4 w-4" />
             </button>
           </div>
@@ -397,18 +434,18 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
             <div class="mb-2 flex items-center justify-between">
               <p class="text-xs font-medium text-gray-700">职位详情</p>
               <a
-                v-if="selectedApp.jobUrl"
-                :href="selectedApp.jobUrl"
+                v-if="resumeWebLink(selectedApp.jobUrl)"
+                :href="resumeWebLink(selectedApp.jobUrl)"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="inline-flex items-center gap-1 text-xs text-personal-700 hover:underline"
                 @click.stop
               >
-                <ExternalLink class="h-3 w-3" /> Open source page
+                <ExternalLink class="h-3 w-3" /> 打开原职位
               </a>
             </div>
             <p v-if="selectedApp.jobDescription" class="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-md bg-gray-50 p-3 text-xs leading-5 text-gray-600">{{ selectedApp.jobDescription }}</p>
-            <p v-else class="rounded-md bg-gray-50 p-3 text-xs text-gray-400">No saved job description</p>
+            <p v-else class="rounded-md bg-gray-50 p-3 text-xs text-gray-400">尚未填写职位描述</p>
           </section>
 
           <div v-if="selectedApp.interviewDate" class="mt-3 flex items-center gap-2 rounded bg-amber-50 p-2 text-xs text-amber-700">
@@ -496,7 +533,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
           <div class="mt-4 flex gap-2">
             <button
               class="flex flex-1 items-center justify-center gap-1 rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="!selectedApp.jobUrl"
+              :disabled="!resumeWebLink(selectedApp.jobUrl)"
               @click="openJobUrl(selectedApp.jobUrl)"
             >
               <ExternalLink class="h-3 w-3" /> 查看职位
@@ -515,39 +552,44 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
 
     <!-- 添加投递弹窗 -->
     <teleport to="body">
-      <div v-if="showAddForm" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="showAddForm = false">
-        <div class="max-h-[90dvh] overflow-auto w-full max-w-md rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
+      <div v-if="showAddForm" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="closeForm">
+        <div role="dialog" aria-modal="true" aria-labelledby="job-heading" @keydown.esc="closeForm" class="max-h-[90dvh] overflow-auto w-full max-w-md rounded-lg bg-white p-5 shadow-2xl animate-scale-in">
           <div class="flex items-start justify-between">
-            <h2 class="text-base font-bold text-gray-800">添加投递记录</h2>
-            <button class="text-gray-400 hover:text-gray-600" @click="showAddForm = false">
+            <h2 id="job-heading" class="text-base font-bold text-gray-800">{{ editingId ? '编辑岗位' : '添加投递记录' }}</h2>
+            <button class="text-gray-400 hover:text-gray-600" @click="closeForm">
               <X class="h-4 w-4" />
             </button>
           </div>
           <div class="mt-4 space-y-3">
             <div>
-              <label class="mb-1 block text-xs font-medium text-gray-700">公司名称 *</label>
-              <input v-model.trim="newApp.company" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：字节跳动" />
+              <label class="mb-1 block text-xs font-medium text-gray-700" for="job-company">公司名称 *</label>
+              <input v-model.trim="newApp.company" id="job-company" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：字节跳动" />
             </div>
             <div>
-              <label class="mb-1 block text-xs font-medium text-gray-700">职位 *</label>
-              <input v-model.trim="newApp.position" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：高级产品经理" />
+              <label class="mb-1 block text-xs font-medium text-gray-700" for="job-position">职位 *</label>
+              <input v-model.trim="newApp.position" id="job-position" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="如：高级产品经理" />
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="mb-1 block text-xs font-medium text-gray-700">城市</label>
-                <input v-model="newApp.location" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="北京" />
+                <label class="mb-1 block text-xs font-medium text-gray-700" for="job-location">城市</label>
+                <input v-model="newApp.location" id="job-location" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="北京" />
               </div>
               <div>
-                <label class="mb-1 block text-xs font-medium text-gray-700">薪资范围</label>
-                <input v-model="newApp.salaryRange" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="25-40K" />
+                <label class="mb-1 block text-xs font-medium text-gray-700" for="job-salaryRange">薪资范围</label>
+                <input v-model="newApp.salaryRange" id="job-salaryRange" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none" placeholder="25-40K" />
               </div>
             </div>
+            <label class="block text-xs text-gray-600">职位链接
+              <input v-model.trim="newApp.jobUrl" type="url" placeholder="https://" class="mt-1 w-full rounded-md border border-gray-200 p-2 text-sm" />
+            </label>
             <label class="block text-xs text-gray-600">职位描述（JD）
               <textarea v-model.trim="newApp.jobDescription" rows="3" maxlength="20000" placeholder="粘贴岗位职责和要求" class="mt-1 w-full rounded-md border border-gray-200 p-3 text-sm" />
             </label>
             <div>
-              <label class="mb-1 block text-xs font-medium text-gray-700">投递渠道</label>
-              <select v-model="newApp.channel" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none">
+              <label class="mb-1 block text-xs font-medium text-gray-700" for="job-channel">投递渠道</label>
+              <select v-model="newApp.channel" id="job-channel" class="w-full rounded-md border border-gray-200 px-3 py-2 text-sm focus:border-personal-500 focus:outline-none">
+                <option value="manual">手动录入</option>
+                <option v-if="newApp.channel !== 'manual' && !channelLabels[newApp.channel]" :value="newApp.channel">{{ displayJobSource(newApp.channel) }}</option>
                 <option value="boss">BOSS直聘</option>
                 <option value="referral">内推</option>
                 <option value="lagou">拉勾</option>
@@ -556,11 +598,12 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
               </select>
             </div>
           </div>
+          <p v-if="formError" role="alert" class="mt-3 text-sm text-red-700">{{ formError }}</p>
           <div class="mt-5 flex gap-2">
-            <button class="flex-1 rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50" @click="showAddForm = false">取消</button>
+            <button class="flex-1 rounded border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50" @click="closeForm">取消</button>
             <button class="flex-1 rounded bg-personal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-personal-800" :disabled="store.loading.submitting || !newApp.company || !newApp.position" :class="{ 'opacity-50 cursor-not-allowed': store.loading.submitting || !newApp.company || !newApp.position }" @click="submitAddApp">
               <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
-              确认添加
+              {{ editingId ? '保存岗位' : '确认添加' }}
             </button>
           </div>
         </div>

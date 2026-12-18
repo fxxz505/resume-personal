@@ -386,6 +386,18 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  async function editApplication(id: string, fields: Pick<Application, 'company' | 'position' | 'channel' | 'jobUrl' | 'jobDescription' | 'location' | 'salaryRange'>) {
+    loading.value.submitting = true
+    try {
+      const { data } = await api.tracking.update(id, fields)
+      const index = applications.value.findIndex(item => item.id === id)
+      if (index !== -1) applications.value[index] = data
+      return data
+    } finally {
+      loading.value.submitting = false
+    }
+  }
+
   async function updateApplicationStatus(
     appId: string,
     newStatus: ApplicationStatus,
@@ -1224,7 +1236,7 @@ export const useAppStore = defineStore('app', () => {
     startAnalysis, applySuggestion, undoLastSuggestion, restoreLastSuggestionUndo, ignoreSuggestion, applyAllSuggestions,
     rewriteSection, expandSection, compressSection, expandQuickProject,
     // tracking actions
-    fetchApplications, addApplication, updateApplicationStatus, deleteApplication,
+    fetchApplications, addApplication, editApplication, updateApplicationStatus, deleteApplication,
     fetchReminders, fetchDueReminders, addReminder, updateReminder,
     fetchDashboard, analyzeAnalytics,
     // jobs actions
