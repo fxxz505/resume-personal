@@ -945,6 +945,18 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  async function updatePractice(id: string, key: string, state: { done: boolean; due: string }) {
+    try {
+      const updated = await api.review.practice(id, key, state)
+      const index = interviewReviews.value.findIndex(item => item.id === id)
+      if (index !== -1) interviewReviews.value[index] = updated
+      return true
+    } catch {
+      toast.error('未能保存练习进度，请检查存储空间或刷新复盘')
+      return false
+    }
+  }
+
   async function deleteInterviewReview(id: string) {
     try {
       await api.review.delete(id)
@@ -1255,7 +1267,7 @@ export const useAppStore = defineStore('app', () => {
     // ab test actions
     fetchABTests, createABTest, recordABTestResult, syncABTestFromApplications, deleteABTest,
     // interview review actions
-    fetchInterviewReviews, createInterviewReview, updateInterviewReview, deleteInterviewReview, analyzeInterviewReview,
+    fetchInterviewReviews, createInterviewReview, updateInterviewReview, updatePractice, deleteInterviewReview, analyzeInterviewReview,
     // model config actions
     fetchModelConfig, updateModelConfig, testModelConnection, fetchModels,
     // 对话式 AI

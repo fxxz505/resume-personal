@@ -363,6 +363,7 @@ export interface InterviewReview {
   overallRating: number
   selfReflection: string
   improvementNotes: string
+  practice?: Record<string, { done: boolean; due: string }>
   outcome?: 'passed' | 'failed' | 'pending'
   createdAt: string
 }

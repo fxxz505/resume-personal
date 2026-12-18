@@ -2488,7 +2488,16 @@ export const reviewApi = {
     const list = getItem<InterviewReview[]>(STORAGE_KEYS.interviewReviews, [])
     const idx = list.findIndex((r) => String(r.id) === String(id))
     if (idx === -1) throw new ApiError(ErrorCodes.NOT_FOUND, '复盘记录不存在', 404)
-    list[idx] = { ...list[idx], ...data, id: list[idx].id }
+    const updated = { ...list[idx], ...data, id: list[idx].id, practice: list[idx].practice }
+    // Removing a question or action must also remove its stored progress.
+    if (updated.practice) {
+      const keys = new Set([
+        ...updated.questions.map(q => `question:${q.id}`),
+        ...(updated.improvementNotes || '').split(/\r?\n/).map(line => `note:${line.trim()}`),
+      ])
+      updated.practice = Object.fromEntries(Object.entries(updated.practice).filter(([key]) => keys.has(key)))
+    }
+    list[idx] = updated
     setItem(STORAGE_KEYS.interviewReviews, list)
     return { code: 0, message: 'success', data: list[idx], timestamp: Date.now() }
   },
@@ -2498,6 +2507,15 @@ export const reviewApi = {
     const list = getItem<InterviewReview[]>(STORAGE_KEYS.interviewReviews, [])
     setItem(STORAGE_KEYS.interviewReviews, list.filter((r) => String(r.id) !== String(id)))
     return { code: 0, message: 'success', data: null, timestamp: Date.now() }
+  },
+
+  async practice(id: string, key: string, state: { done: boolean; due: string }) {
+    const list = getItem<InterviewReview[]>(STORAGE_KEYS.interviewReviews, [])
+    const review = list.find(item => item.id === id)
+    if (!review) throw new Error('复盘已删除，请刷新后重试')
+    review.practice = { ...review.practice, [key]: state }
+    setItem(STORAGE_KEYS.interviewReviews, list)
+    return review
   },
 
   /** AI 复盘分析：基于答题情况生成改进建议 */
