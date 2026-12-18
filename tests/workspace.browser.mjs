@@ -163,14 +163,24 @@ try {
   }
   const storedBeforeReview = await library()
   const originalSummary = await page.locator('#basic-summary').inputValue()
-  const privateText = '测试用户，杭州，云杉协作科技，南溪大学，供应链异常看板，138-0013-8000，private@example.org，https://example.org/secret'
+  const privateText = 'Alpha[2]+总部，ABABA，测试用户，杭州，云杉协作科技，南溪大学，供应链异常看板，138-0013-8000，private@example.org，https://example.org/secret'
   await page.locator('#basic-summary').fill(privateText)
   await page.getByText(/草稿已暂存/).waitFor()
   const reviewDraft = await drafts()
   await click('预览')
   const privacy = page.getByRole('checkbox', { name: /隐私点评版/ })
   await privacy.check()
-  const sensitive = /测试用户|杭州|云杉协作科技|南溪大学|供应链异常看板|138-0013|example\.(org|com)|zhixia/
+  const terms = page.getByLabel('额外隐藏的文字')
+  const redactions = 'alpha[2]+\n+总部\nABA\nABA'
+  await terms.fill(`${redactions}\n错误代号`)
+  await page.getByText(/未找到，请检查拼写：错误代号/).waitFor()
+  await page.getByText(/已匹配 3 \/ 4 项/).waitFor()
+  await click('清空')
+  assert.match(await page.locator('.tpl-summary').innerText(), /Alpha\[2\]\+总部/)
+  await terms.fill(redactions)
+  await page.getByText(/已匹配 3 \/ 3 项/).waitFor()
+  assert.doesNotMatch(await page.locator('.tpl-summary').innerText(), /BA/)
+  const sensitive = /Alpha|总部|ABABA|错误代号|测试用户|杭州|云杉协作科技|南溪大学|供应链异常看板|138-0013|example\.(org|com)|zhixia/
   assert.doesNotMatch(await page.locator('.tpl-resume').innerHTML(), sensitive)
   const reviewPopup = page.waitForEvent('popup')
   await click('导出点评版 PDF')
@@ -193,6 +203,7 @@ try {
   assert.match(reviewText, /TypeScript/)
   assert.deepEqual(await library(), storedBeforeReview)
   assert.equal(await drafts(), reviewDraft)
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('alpha[2]+')), false)
   await click('编辑')
   assert.equal(await page.locator('#basic-summary').inputValue(), privateText)
   await page.locator('#basic-summary').fill(originalSummary)

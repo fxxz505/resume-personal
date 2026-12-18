@@ -134,7 +134,10 @@ const sectionLabels: Record<ResumeSectionKey, string> = {
 
 const editContent = ref<any>(sampling ? mergeContent(cloneContent(sampleResume)) : defaultContent())
 const privatePreview = ref(false)
-const previewContent = computed(() => privatePreview.value ? reviewCopy(editContent.value) : editContent.value)
+const hiddenTerms = ref('')
+const reviewResult = computed(() => reviewCopy(editContent.value, hiddenTerms.value))
+const previewContent = computed(() => privatePreview.value ? reviewResult.value.copy : editContent.value)
+watch(selectedResumeId, () => { hiddenTerms.value = '' })
 watch([activeTab, selectedResumeId], () => { privatePreview.value = false })
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(previewContent.value.skills?.technical || []))
 const savedContentSnapshot = ref('')
@@ -1382,7 +1385,21 @@ const stats = computed(() => [
               隐私点评版
               <span>{{ privatePreview ? '仅导出副本，不保存修改' : '隐藏身份信息后分享' }}</span>
             </label>
-            <p v-if="privatePreview" class="pb-3 text-xs leading-5 text-gray-600" role="status">已隐藏姓名、联系方式、所在地和链接，替换了公司、学校和项目名称。请核对正文中的其他身份线索，再点顶部“导出点评版 PDF”。</p>
+            <div v-if="privatePreview" class="pb-3 text-xs leading-5 text-gray-600">
+              <p>已隐藏联系栏，并替换姓名、公司、学校和项目名。请核对正文中的其他身份线索。</p>
+              <label for="hidden-terms" class="mt-2 block font-semibold text-gray-800">额外隐藏的文字 <span class="font-normal">· 每行一项，忽略英文大小写</span></label>
+              <textarea id="hidden-terms" v-model="hiddenTerms" :disabled="printing" autocomplete="off" spellcheck="false" rows="2"
+                aria-describedby="hidden-status" placeholder="例如客户名称、内部代号或别名"
+                class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-personal-700" />
+              <div class="mt-1 flex items-center justify-between gap-3">
+                <span id="hidden-status" role="status">
+                  <template v-if="reviewResult.count">已匹配 {{ reviewResult.count - reviewResult.missing.length }} / {{ reviewResult.count }} 项 · </template>
+                  仅本次使用，切换简历或离开工作台后清空
+                </span>
+                <button v-if="hiddenTerms" class="shrink-0 p-2 text-personal-700" @click="hiddenTerms = ''">清空</button>
+              </div>
+              <p v-if="reviewResult.missing.length" class="break-all text-amber-800">未找到，请检查拼写：{{ reviewResult.missing.join('、') }}</p>
+            </div>
             <template v-else>
             <button ref="reviewHeading" class="review-title" :aria-expanded="reviewing" aria-controls="review-list" @click="reviewing = !reviewing">
               <AlertTriangle v-if="reviewIssues.length" :size="16" class="text-amber-700" />
