@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, computed, nextTick, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  FileText, Files, Settings, KanbanSquare, BarChart3, Menu, X, Search, Command, Loader2,
+  FileText, Files, PanelsTopLeft, Settings, KanbanSquare, BarChart3, Menu, X, Search, Command, Loader2,
   Mail, Heart, Calendar, GitBranch, Shield, Database,
   Wand2, FlaskConical, ClipboardList, MessageSquare,
 } from 'lucide-vue-next'
@@ -60,6 +60,7 @@ onUnmounted(() => {
 
 const navItems = [
   { name: 'workspace', label: '工作台', icon: FileText, path: '/' },
+  { name: 'demo', label: '模板示例', icon: PanelsTopLeft, path: '/demo' },
   { name: 'resumes', label: '简历管理', icon: Files, path: '/resumes' },
   { name: 'Chat', label: 'AI 对话', icon: MessageSquare, path: '/chat' },
   { name: 'model', label: 'AI 设置', icon: Settings, path: '/model' },
@@ -79,7 +80,7 @@ const navItems = [
 const menuOpen = ref(false)
 const main = ref<HTMLElement>()
 const groups = [
-  { title: '简历', keys: ['workspace','resumes','versions','customization','ats'] },
+  { title: '简历', keys: ['workspace','resumes','demo','versions','customization','ats'] },
   { title: '求职', keys: ['favorites','tracking','interview','interview-review','analytics'] },
   { title: '工具', keys: ['Chat','cover-letter','ab-test'] },
   { title: '设置', keys: ['model','data'] },
@@ -148,7 +149,7 @@ function closeCommandPalette() {
           </router-link>
         </section>
       </nav>
-      <router-link to="/data" class="local-status"><Shield :size="17"/><div role="status">本地存储<small class="block text-xs text-gray-500">{{ offlineReady ? (connected ? '可离线编辑' : '正在离线编辑') : '离线缓存未就绪' }}</small></div><span>备份</span></router-link>
+      <router-link to="/data" class="local-status" @click="menuOpen=false"><Shield :size="17"/><div role="status">本地存储<small class="block text-xs text-gray-500">{{ offlineReady ? (connected ? '可离线编辑' : '正在离线编辑') : '离线缓存未就绪' }}</small></div><span>备份</span></router-link>
     </aside>
     <div class="desk">
       <header class="topline">
@@ -156,11 +157,11 @@ function closeCommandPalette() {
         <strong>{{ navItems.find(n => n.name === route.name)?.label || '快速创建简历' }}</strong>
         <button class="finder" @click="openCommandPalette"><Search :size="16"/>搜索功能<kbd><Command :size="12"/> K</kbd></button>
       </header>
-      <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name">
+      <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name === 'demo' ? 'workspace' : route.name">
         <div v-if="!initialized" class="flex h-96 items-center justify-center">
           <Loader2 class="h-7 w-7 animate-spin text-personal-500" />
         </div>
-        <router-view v-else />
+        <router-view v-else :key="route.name" />
       </main>
     </div>
 

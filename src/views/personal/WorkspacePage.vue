@@ -25,7 +25,9 @@ const toast = useToast()
 const route = useRoute()
 const router = useRouter()
 
-const activeTab = ref<'edit' | 'preview'>('edit')
+// Each route gets its own editor instance. A demo never selects a stored resume.
+const sampling = route.name === 'demo'
+const activeTab = ref<'edit' | 'preview'>(sampling ? 'preview' : 'edit')
 const selectedResumeId = ref('')
 const resumePreview = ref<HTMLElement | null>(null)
 const resumeFileInput = ref<HTMLInputElement | null>(null)
@@ -35,11 +37,18 @@ const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string
 const selectedResume = computed(() => store.resumes.find(r => r.id === selectedResumeId.value))
 
 /** 当前简历对应的模板配置（用于预览模式渲染） */
-const sampling = ref(false)
-const sampleStyle = ref('tpl-business-classic')
+const sampleStyle = computed({
+  get: () => store.templates.find(t => t.id === route.query.template)?.id ?? 'tpl-business-classic',
+  set: (template: string) => { void router.replace({ name: 'demo', query: { template } }) },
+})
+function cycleTemplate(step: number) {
+  const templates = store.templates
+  const index = templates.findIndex(t => t.id === sampleStyle.value)
+  if (templates.length) sampleStyle.value = templates[(index + step + templates.length) % templates.length].id
+}
 const currentTemplate = computed<ResumeTemplate | null>(() => {
   const resume = selectedResume.value
-  if (sampling.value) return store.templates.find(t => t.id === sampleStyle.value) || null
+  if (sampling) return store.templates.find(t => t.id === sampleStyle.value) || null
   if (!resume || !resume.templateId) return null
   return store.templates.find(t => t.id === resume.templateId) || null
 })
@@ -121,7 +130,7 @@ const sectionLabels: Record<ResumeSectionKey, string> = {
   skills: '技能与证书',
 }
 
-const editContent = ref<any>(defaultContent())
+const editContent = ref<any>(sampling ? mergeContent(cloneContent(sampleResume)) : defaultContent())
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
 const savedContentSnapshot = ref('')
 const recoveredDraft = ref(false)
@@ -308,9 +317,9 @@ watch(editContent, () => {
 
 // 监听 resumes 加载完成后，自动选中第一份简历
 watch(() => store.resumes, (resumes) => {
-  if (resumes.length > 0 && !selectedResumeId.value) {
+  if (!sampling && resumes.length > 0 && !selectedResumeId.value) {
     const requested = typeof route.query.resumeId === 'string' ? route.query.resumeId : ''
-    const resume = resumes.find(item => item.id === requested) || resumes[0]
+    const resume = resumes.find(item => item.id === requested) || resumes.find(item => item.id === store.currentResume?.id) || resumes[0]
     selectedResumeId.value = resume.id
     loadResumeEditor(resume)
     store.setCurrentResume(resume)
@@ -318,7 +327,7 @@ watch(() => store.resumes, (resumes) => {
 }, { immediate: true })
 
 watch(() => route.query.resumeId, (resumeId) => {
-  if (typeof resumeId !== 'string' || resumeId === selectedResumeId.value) return
+  if (sampling || route.name !== 'workspace' || typeof resumeId !== 'string' || resumeId === selectedResumeId.value) return
   const resume = store.resumes.find(item => item.id === resumeId)
   if (resume) selectedResumeId.value = resume.id
 })
@@ -395,12 +404,6 @@ const extraFields = [
 ] as const
 const moreTools = ref(false)
 const creating = ref(false)
-function toggleSample(show: boolean) {
-  sampling.value = show
-  activeTab.value = show ? 'preview' : 'edit'
-  editContent.value = show ? mergeContent(cloneContent(sampleResume)) : defaultContent()
-}
-
 async function copySample() {
   if (creating.value) return
   creating.value = true
@@ -409,9 +412,7 @@ async function copySample() {
       title: '示例简历 · 请替换为真实经历', templateId: sampleStyle.value,
       content: cloneContent(editContent.value),
     })
-    sampling.value = false
-    selectedResumeId.value = resume.id
-    activeTab.value = 'edit'
+    await router.replace({ name: 'workspace', query: { resumeId: resume.id } })
   } catch { toast.error('无法创建副本，请检查本地存储空间') }
   finally { creating.value = false }
 }
@@ -1078,11 +1079,15 @@ const stats = computed(() => [
     </div>
 
     <div v-if="sampling" class="sample-tools">
-      <button :disabled="creating" @click="toggleSample(false)">← 返回</button>
+      <button :disabled="creating" @click="router.push('/')">← 返回</button>
       <span>虚构示例 · 复制后请替换为真实经历</span>
-      <select v-model="sampleStyle" aria-label="示例模板">
+      <div class="template-picker">
+        <button aria-label="上一个模板" @click="cycleTemplate(-1)">‹</button>
+        <select v-model="sampleStyle" aria-label="示例模板">
         <option v-for="item in store.templates" :key="item.id" :value="item.id">{{ item.name }}</option>
-      </select>
+        </select>
+        <button aria-label="下一个模板" @click="cycleTemplate(1)">›</button>
+      </div>
       <button class="sample-copy" :disabled="creating" @click="copySample">复制并编辑</button>
     </div>
     <!-- 主体区域 -->
@@ -1101,7 +1106,7 @@ const stats = computed(() => [
               <p>分步填写个人经历，或导入已有简历。<br>在本地编辑、预览并导出 PDF，无需配置 AI。</p>
               <div class="start-actions">
                 <button class="primary-start" @click="router.push('/quick-create')">快速创建简历 <ArrowRight :size="18"/></button>
-                <button class="sample-start" :disabled="creating || uploadingResume" @click="toggleSample(true)">查看示例</button>
+                <button class="sample-start" :disabled="creating || uploadingResume" @click="router.push('/demo')">查看示例</button>
               </div>
             </div>
             <div class="sheet-art" aria-hidden="true">

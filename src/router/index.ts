@@ -8,6 +8,7 @@ const router = createRouter({
       component: () => import('@/views/personal/PersonalLayout.vue'),
       children: [
         { path: '', name: 'workspace', component: () => import('@/views/personal/WorkspacePage.vue') },
+        { path: 'demo', name: 'demo', component: () => import('@/views/personal/WorkspacePage.vue') },
         { path: 'resumes', name: 'resumes', component: () => import('@/views/personal/ResumeManagementPage.vue') },
         { path: 'quick-create', name: 'quick-create', component: () => import('@/views/personal/QuickCreateResumePage.vue') },
         { path: 'chat', name: 'Chat', component: () => import('@/views/personal/ChatPage.vue'), meta: { title: 'AI 对话' } },
