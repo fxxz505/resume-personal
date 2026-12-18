@@ -17,6 +17,7 @@ import { hasExcessiveContentLoss } from '@/utils/aiContentRetention'
 import { getItem, removeItem, setItem, STORAGE_KEYS } from '@/api/localDb'
 import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
 
+import { reviewResume } from '@/utils/resumeReview'
 import { sampleResume } from '@/utils/sampleResume'
 
 const store = useAppStore()
@@ -951,6 +952,26 @@ async function saveResume() {
   }
 }
 
+const reviewIssues = computed(() => reviewResume(editContent.value))
+const reviewing = ref(false)
+const reviewHeading = ref<HTMLButtonElement | null>(null)
+watch(selectedResumeId, () => { reviewing.value = false })
+async function fixIssue(field: string) {
+  activeTab.value = 'edit'
+  reviewing.value = false
+  await nextTick()
+  const control = document.getElementById(field)
+  control?.focus({ preventScroll: true })
+  control?.scrollIntoView({ block: 'center' })
+}
+async function requestPrint() {
+  if (!reviewIssues.value.length) return printResume()
+  activeTab.value = 'preview'
+  reviewing.value = true
+  await nextTick()
+  editorScroll.value?.scrollTo(0, 0)
+  reviewHeading.value?.focus({ preventScroll: true })
+}
 const printing = ref(false)
 async function printResume() {
   if (!selectedResumeId.value || printing.value) return
@@ -1042,7 +1063,7 @@ const stats = computed(() => [
           <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
           <Save v-else class="h-3 w-3" /> 保存
         </button>
-        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId || printing" title="保存简历并打开系统打印窗口，选择另存为 PDF" @click="printResume">
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId || printing" title="检查简历，确认后保存并打开系统打印窗口" @click="requestPrint">
           <Download class="h-3 w-3" /> 打印 / 导出 PDF
         </button>
         <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="aiPanelOpen = !aiPanelOpen">
@@ -1157,16 +1178,16 @@ const stats = computed(() => [
             <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
               <div class="mb-2 flex items-center justify-between">
                 <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
-                  <input v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input :id="`exp-${idx}-company`" v-model="exp.company" placeholder="公司名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input :id="`exp-${idx}-position`" v-model="exp.position" placeholder="职位" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
                 <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeExperience(Number(idx))">
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
               <div class="grid grid-cols-2 gap-3">
-                <input v-model="exp.startDate" type="month" aria-label="工作开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <div class="flex items-center gap-1"><input v-model="exp.endDate" :type="exp.endDate === '至今' ? 'text' : 'month'" aria-label="工作结束月份" placeholder="至今" class="min-w-0 flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" /><button class="text-[10px] text-personal-700 hover:underline" @click="exp.endDate = exp.endDate === '至今' ? '' : '至今'">{{ exp.endDate === '至今' ? '选择月份' : '至今' }}</button></div>
+                <input :id="`exp-${idx}-startDate`" v-model="exp.startDate" type="month" aria-label="工作开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <div class="flex items-center gap-1"><input :id="`exp-${idx}-endDate`" v-model="exp.endDate" :type="exp.endDate === '至今' ? 'text' : 'month'" aria-label="工作结束月份" placeholder="至今" class="min-w-0 flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" /><button class="text-[10px] text-personal-700 hover:underline" @click="exp.endDate = exp.endDate === '至今' ? '' : '至今'">{{ exp.endDate === '至今' ? '选择月份' : '至今' }}</button></div>
               </div>
               <div class="mt-3">
                 <div class="mb-1 flex items-center justify-between">
@@ -1176,7 +1197,7 @@ const stats = computed(() => [
                   </button>
                 </div>
                 <div v-for="(b, bi) in exp.bullets" :key="bi" class="mb-1.5 flex items-start gap-2">
-                  <textarea v-model="exp.bullets[bi]" rows="1" placeholder="描述一条工作内容/成果" class="flex-1 border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+                  <textarea :id="`exp-${idx}-bullet-${bi}`" v-model="exp.bullets[bi]" rows="1" placeholder="描述一条工作内容/成果" class="flex-1 border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
                   <button class="mt-1 text-personal-500 hover:text-personal-800 disabled:opacity-30" :disabled="fieldOptimizing || !String(exp.bullets[bi] || '').trim()" aria-label="单独优化该条工作经历" @click="openFieldOptimization(findEditableAiTarget(`experience.${idx}.bullets.${bi}`)!)"><Wand2 class="h-3 w-3" /></button>
                   <button class="mt-1 text-gray-300 hover:text-red-500" @click="removeBullet(Number(idx), Number(bi))">
                     <X class="h-3 w-3" />
@@ -1204,7 +1225,7 @@ const stats = computed(() => [
             <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
               <div class="mb-2 flex items-center justify-between">
                 <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input :id="`edu-${idx}-school`" v-model="edu.school" placeholder="学校名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                   <input v-model="edu.major" placeholder="专业" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
                 <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeEducation(Number(idx))">
@@ -1213,8 +1234,8 @@ const stats = computed(() => [
               </div>
               <div class="grid grid-cols-3 gap-3">
                 <input v-model="edu.degree" placeholder="学位 如 本科" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <input v-model="edu.startDate" type="month" aria-label="教育开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
-                <input v-model="edu.endDate" type="month" aria-label="教育结束月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input :id="`edu-${idx}-startDate`" v-model="edu.startDate" type="month" aria-label="教育开始月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
+                <input :id="`edu-${idx}-endDate`" v-model="edu.endDate" type="month" aria-label="教育结束月份" class="border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="mt-2">
                 <input v-model="edu.gpa" placeholder="GPA（选填）如 3.8/4.0" class="w-full border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" />
@@ -1239,7 +1260,7 @@ const stats = computed(() => [
             <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-3 rounded-lg border border-gray-200 bg-white p-4">
               <div class="mb-2 flex items-center justify-between">
                 <div class="grid flex-1 grid-cols-2 gap-3">
-                  <input v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
+                  <input :id="`proj-${idx}-name`" v-model="proj.name" placeholder="项目名称" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                   <input v-model="proj.role" placeholder="担任角色 如 前端负责人" class="border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
                 </div>
                 <button class="ml-2 text-gray-400 hover:text-red-500" @click="removeProject(Number(idx))">
@@ -1248,14 +1269,14 @@ const stats = computed(() => [
               </div>
               <div class="mt-2">
                 <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目描述</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.description || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.description`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
-                <textarea v-model="proj.description" rows="2" placeholder="项目内容、技术栈、职责等" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+                <textarea :id="`proj-${idx}-description`" v-model="proj.description" rows="2" placeholder="项目内容、技术栈、职责等" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
               </div>
               <div class="mt-2">
                 <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目成果</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.result || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.result`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
-                <textarea v-model="proj.result" rows="1" placeholder="量化成果 如 性能提升 40%" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
+                <textarea :id="`proj-${idx}-result`" v-model="proj.result" rows="1" placeholder="量化成果 如 性能提升 40%" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
               </div>
               <label class="mt-3 block text-xs text-gray-600">项目链接（选填）
-                <input v-model.trim="proj.link" type="url" class="mt-1 w-full" placeholder="https://example.com/project" />
+                <input :id="`proj-${idx}-link`" v-model.trim="proj.link" type="url" class="mt-1 w-full" placeholder="https://example.com/project" />
               </label>
             </div>
             <div v-if="editContent.projects.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
@@ -1315,6 +1336,21 @@ const stats = computed(() => [
 
         <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
         <div v-if="selectedResume || sampling" v-show="activeTab === 'preview'">
+          <section v-if="!sampling" class="preflight mx-auto max-w-3xl" aria-label="投递前检查">
+            <button ref="reviewHeading" class="review-title" :aria-expanded="reviewing" aria-controls="review-list" @click="reviewing = !reviewing">
+              <AlertTriangle v-if="reviewIssues.length" :size="16" class="text-amber-700" />
+              <Check v-else :size="16" class="text-personal-700" />
+              投递前检查 · {{ reviewIssues.length ? `${reviewIssues.length} 项待核对` : '未发现常见问题' }}
+              <span>{{ reviewing ? '收起' : '展开' }}</span>
+            </button>
+            <div v-show="reviewing" id="review-list">
+              <button v-if="reviewIssues.length && editContent.basicInfo.name?.trim()" class="review-continue" :disabled="printing" @click="printResume">仍然导出 PDF</button>
+              <p class="text-xs text-gray-500">仅在本机检查常见填写问题。请自行核实经历和成果。</p>
+              <button v-for="issue in reviewIssues" :key="issue.field" class="review-row" @click="fixIssue(issue.field)">
+                <strong>{{ issue.label }}</strong><span>{{ issue.message }}</span><ArrowRight :size="15" />
+              </button>
+            </div>
+          </section>
         <div ref="resumePreview" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
           <!-- 头部：姓名 + 联系方式 + 个人简介 -->
           <header class="tpl-identity-card" :class="headerClass">
@@ -1551,6 +1587,18 @@ const stats = computed(() => [
 </template>
 
 <style scoped>
+.preflight { padding: 0 20px; background: white; margin-block: 12px; border-block: 1px solid #e1e7e8; }
+.review-title, .review-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 44px; font-size: 14px; }
+.review-title { font-weight: 600; }
+.review-title span, .review-row svg { margin-left: auto; color: #14685f; font-size: 13px; flex: none; }
+#review-list { padding-bottom: 12px; }
+#review-list p { margin: 0 0 10px; }
+.review-row { border-top: 1px solid #edf0f1; color: #465664; padding: 9px 0; font-size: 13px; }
+.review-row strong { flex: 0 0 8em; color: #253643; font-weight: 500; }
+.review-row:hover { background: #f3faf8; }
+.review-continue { display: block; margin: 0 0 10px auto; padding: 9px 14px; background: #14685f; color: white; border-radius: 7px; font-size: 13px; }
+.editor :is(input,textarea):focus { outline: 2px solid #14766a; outline-offset: 2px; }
+
 /* ===== 模板配置驱动的预览样式 ===== */
 /* 主题色变量由 previewStyle 通过 --tpl-primary 注入 */
 
