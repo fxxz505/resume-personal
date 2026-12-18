@@ -79,7 +79,7 @@ export function saveConfirmedExtensionFavorite(request: ExtensionSaveRequest): E
   if (!request.draft.company.trim() || !request.draft.position.trim()) throw new Error('公司名称和职位名称不能为空')
 
   const sourceUrl = request.draft.sourceUrl.trim()
-  let sourceProtocol = ''
+  let sourceProtocol: string
   try {
     sourceProtocol = new URL(sourceUrl).protocol
   } catch {

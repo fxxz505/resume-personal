@@ -104,7 +104,9 @@ async function confirmImport() {
     await store.importAllData(importPreview.value.data, restoreSecrets.value, expected)
     cancelImport()
   } catch (error) {
-    importError.value = error instanceof Error ? error.message : '导入失败，请重试。'
+    importError.value = error instanceof Error && error.message.startsWith('预览后')
+      ? error.message
+      : '导入失败，请检查备份格式和浏览器剩余空间。'
   } finally { importing.value = false }
 }
 

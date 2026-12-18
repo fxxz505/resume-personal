@@ -723,14 +723,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function importAllData(data: Record<string, unknown>, includeSecrets: boolean, expected: Record<string, string | null>) {
-    try {
-      const res = await api.data.importAll(data, { includeSecrets, expected })
-      toast.success(`已导入 ${res.data.imported} 项数据，页面将刷新`)
-      window.location.reload()
-    } catch (e) {
-      if (e instanceof Error && e.message.startsWith('预览后')) throw e
-      throw new Error('导入失败，请检查备份格式和浏览器剩余空间。')
-    }
+    const res = await api.data.importAll(data, { includeSecrets, expected })
+    toast.success(`已导入 ${res.data.imported} 项数据，页面将刷新`)
+    window.location.reload()
   }
 
   async function exportResumeMasked(resumeId: string) {

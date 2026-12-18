@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
 
 const extensionRoot = new URL('../extension/', import.meta.url)
-const [manifest, popupHtml, popup, popupCss, capture, bridge, pageListener, dataPage, api, integration, favoritesPage, trackingPage] = await Promise.all([
+const [manifest, popupHtml, popup, popupCss, capture, bridge, pageListener, dataPage, integration, favoritesPage, trackingPage] = await Promise.all([
   readFile(new URL('manifest.json', extensionRoot), 'utf8'),
   readFile(new URL('popup/popup.html', extensionRoot), 'utf8'),
   readFile(new URL('popup/popup.js', extensionRoot), 'utf8'),
@@ -11,7 +11,6 @@ const [manifest, popupHtml, popup, popupCss, capture, bridge, pageListener, data
   readFile(new URL('content/workbench-bridge.js', extensionRoot), 'utf8'),
   readFile(new URL('../src/composables/useExtensionIntegration.ts', import.meta.url), 'utf8'),
   readFile(new URL('../src/views/personal/DataPage.vue', import.meta.url), 'utf8'),
-  readFile(new URL('../src/api/index.ts', import.meta.url), 'utf8'),
   readFile(new URL('../src/utils/extensionIntegration.ts', import.meta.url), 'utf8'),
   readFile(new URL('../src/views/personal/FavoritesPage.vue', import.meta.url), 'utf8'),
   readFile(new URL('../src/views/personal/TrackingPage.vue', import.meta.url), 'utf8'),
@@ -67,8 +66,8 @@ assert.match(bridge, /return true/, 'bridge must keep the extension response cha
 assert.match(bridge, /window\.postMessage\(\{ type: 'RESUMEPRO_EXTENSION_PING' \}/, 'bridge must not report a workspace as ready before the Vue application responds')
 assert.match(pageListener, /validateExtensionPairingCode/, 'workbench must reject unpaired extension messages')
 assert.match(dataPage, /generateExtensionPairingCode/, 'data page must let the user create a pairing code')
-assert.match(api, /saveConfirmedExtensionJob/, 'local API must deduplicate confirmed extension saves')
-assert.match(api, /saveConfirmedExtensionFavorite/, 'local API must persist confirmed extension jobs as favorites')
+assert.match(pageListener, /saveConfirmedExtensionJob\(message.payload/, 'local API must deduplicate confirmed extension saves')
+assert.match(integration, /return saveConfirmedExtensionFavorite\(request\)/, 'local API must persist confirmed extension jobs as favorites')
 assert.match(capture, /sourceUrl: location\.href/, 'extension must capture the full current recruiting-page URL')
 assert.match(popup, /sourceUrl: draft\.sourceUrl/, 'popup must retain the original URL while using a separate normalized key')
 assert.match(integration, /jobUrl: request\.draft\.sourceUrl\.trim\(\)/, 'saved favorites must preserve the complete original recruiting-page URL')

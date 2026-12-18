@@ -13,7 +13,6 @@ import type {
   ResumeTemplate, ResumeVersion, ATSCheckResult,
   ResumeCustomization, ABTestVariant, InterviewReview, InterviewReviewQuestion, ResumeContent, AnalyticsInsight, ProjectItem,
 } from '@/types'
-export { saveConfirmedExtensionFavorite, saveConfirmedExtensionJob } from '@/utils/extensionIntegration'
 import {
   STORAGE_KEYS, getItem, setItem, genId, delay,
   initSampleData, computeDashboard,

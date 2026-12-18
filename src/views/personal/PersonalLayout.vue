@@ -9,6 +9,32 @@ import {
 import { useAppStore } from '@/stores/app'
 import { useExtensionIntegration } from '@/composables/useExtensionIntegration'
 
+const offlineReady = ref(false)
+const connected = ref(navigator.onLine)
+let controller: ServiceWorker | null = null
+function syncConnection() {
+  connected.value = navigator.onLine
+  offlineReady.value = controller?.state === 'activated'
+}
+function trackController() {
+  controller?.removeEventListener('statechange', syncConnection)
+  controller = navigator.serviceWorker?.controller ?? null
+  controller?.addEventListener('statechange', syncConnection)
+  syncConnection()
+}
+onMounted(() => {
+  trackController()
+  navigator.serviceWorker?.addEventListener('controllerchange', trackController)
+  window.addEventListener('online', syncConnection)
+  window.addEventListener('offline', syncConnection)
+})
+onUnmounted(() => {
+  navigator.serviceWorker?.removeEventListener('controllerchange', trackController)
+  controller?.removeEventListener('statechange', syncConnection)
+  window.removeEventListener('online', syncConnection)
+  window.removeEventListener('offline', syncConnection)
+})
+
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
@@ -122,7 +148,7 @@ function closeCommandPalette() {
           </router-link>
         </section>
       </nav>
-      <router-link to="/data" class="local-status"><Shield :size="17"/>本地存储<span>备份</span></router-link>
+      <router-link to="/data" class="local-status"><Shield :size="17"/><div role="status">本地存储<small class="block text-xs text-gray-500">{{ offlineReady ? (connected ? '可离线编辑' : '正在离线编辑') : '离线缓存未就绪' }}</small></div><span>备份</span></router-link>
     </aside>
     <div class="desk">
       <header class="topline">
