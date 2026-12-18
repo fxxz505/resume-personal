@@ -18,6 +18,7 @@ import { hasExcessiveContentLoss } from '@/utils/aiContentRetention'
 import { getItem, removeItem, setItem, STORAGE_KEYS } from '@/api/localDb'
 import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
 
+import { compareContent } from '@/utils/versionDiff'
 import { reviewCopy } from '@/utils/reviewCopy'
 import { reviewResume } from '@/utils/resumeReview'
 import { sampleResume } from '@/utils/sampleResume'
@@ -29,7 +30,22 @@ const router = useRouter()
 
 // Each route gets its own editor instance. A demo never selects a stored resume.
 const sampling = route.name === 'demo'
-const activeTab = ref<'edit' | 'preview'>(sampling ? 'preview' : 'edit')
+const submitted = route.name === 'submission'
+const readOnly = sampling || submitted
+const application = submitted ? store.applications.find(item => item.id === route.params.applicationId) : undefined
+const snapshot = application?.submittedResume
+const sourceResume = computed(() => snapshot && store.resumes.find(item => item.id === snapshot.id))
+const differences = computed(() => {
+  const current = sourceResume.value
+  if (!current || !snapshot) return []
+  const fields = compareContent(current.content, snapshot.content)
+  if (current.templateId !== snapshot.templateId) {
+    const title = (id: string) => store.templates.find(t => t.id === id)?.name || id || '默认'
+    fields.unshift({ label: '模板', current: title(current.templateId), target: title(snapshot.templateId) })
+  }
+  return fields
+})
+const activeTab = ref<'edit' | 'preview'>(readOnly ? 'preview' : 'edit')
 const selectedResumeId = ref('')
 const resumePreview = ref<HTMLElement | null>(null)
 const resumeFileInput = ref<HTMLInputElement | null>(null)
@@ -50,6 +66,7 @@ function cycleTemplate(step: number) {
 }
 const currentTemplate = computed<ResumeTemplate | null>(() => {
   const resume = selectedResume.value
+  if (submitted) return store.templates.find(t => t.id === snapshot?.templateId) || null
   if (sampling) return store.templates.find(t => t.id === sampleStyle.value) || null
   if (!resume || !resume.templateId) return null
   return store.templates.find(t => t.id === resume.templateId) || null
@@ -132,7 +149,7 @@ const sectionLabels: Record<ResumeSectionKey, string> = {
   skills: '技能与证书',
 }
 
-const editContent = ref<any>(sampling ? mergeContent(cloneContent(sampleResume)) : defaultContent())
+const editContent = ref<any>(snapshot ? mergeContent(cloneContent(snapshot.content)) : sampling ? mergeContent(cloneContent(sampleResume)) : defaultContent())
 const privatePreview = ref(false)
 const hiddenTerms = ref('')
 const reviewResult = computed(() => reviewCopy(editContent.value, hiddenTerms.value))
@@ -327,7 +344,7 @@ watch(editContent, () => {
 
 // 监听 resumes 加载完成后，自动选中第一份简历
 watch(() => store.resumes, (resumes) => {
-  if (!sampling && resumes.length > 0 && !selectedResumeId.value) {
+  if (!readOnly && resumes.length > 0 && !selectedResumeId.value) {
     const requested = typeof route.query.resumeId === 'string' ? route.query.resumeId : ''
     const resume = resumes.find(item => item.id === requested) || resumes.find(item => item.id === store.currentResume?.id) || resumes[0]
     selectedResumeId.value = resume.id
@@ -337,7 +354,7 @@ watch(() => store.resumes, (resumes) => {
 }, { immediate: true })
 
 watch(() => route.query.resumeId, (resumeId) => {
-  if (sampling || route.name !== 'workspace' || typeof resumeId !== 'string' || resumeId === selectedResumeId.value) return
+  if (readOnly || route.name !== 'workspace' || typeof resumeId !== 'string' || resumeId === selectedResumeId.value) return
   const resume = store.resumes.find(item => item.id === resumeId)
   if (resume) selectedResumeId.value = resume.id
 })
@@ -988,6 +1005,17 @@ async function fixIssue(field: string) {
   control?.focus({ preventScroll: true })
   control?.scrollIntoView({ block: 'center' })
 }
+async function printSnapshot() {
+  if (!snapshot || !resumePreview.value || printing.value) return
+  printing.value = true
+  try {
+    await printPreviewAsPdf(resumePreview.value, snapshot)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '打印失败')
+  } finally {
+    printing.value = false
+  }
+}
 async function printReviewCopy() {
   if (printing.value || !selectedResume.value || !privatePreview.value) return
   printing.value = true
@@ -1112,6 +1140,15 @@ const stats = computed(() => [
       </div>
     </div>
 
+    <div v-if="submitted" class="submission-tools flex flex-wrap items-center gap-3 border-b bg-white px-4 py-3 text-sm">
+      <router-link to="/tracking" class="text-personal-700">← 投递管理</router-link>
+      <div v-if="snapshot && application" class="min-w-0 flex-1">
+        <h1 class="truncate font-semibold">{{ application.company }} · {{ application.position }}</h1>
+        <p class="truncate text-xs text-gray-500">只读 · {{ application.appliedDate }} · {{ snapshot.title }}</p>
+      </div>
+      <button v-if="snapshot" class="btn-personal" :disabled="printing" @click="printSnapshot">打印快照</button>
+      <p v-else>未找到投递快照，请返回投递管理核对记录。</p>
+    </div>
     <div v-if="sampling" class="sample-tools">
       <button :disabled="creating" @click="router.push('/')">← 返回</button>
       <span>虚构示例 · 复制后请替换为真实经历</span>
@@ -1132,7 +1169,7 @@ const stats = computed(() => [
         <div v-if="store.loading.resumes" class="flex h-full items-center justify-center">
           <Loader2 class="h-6 w-6 animate-spin text-personal-500" />
         </div>
-        <div v-else-if="!selectedResume && !sampling" class="onboard">
+        <div v-else-if="!selectedResume && !readOnly" class="onboard">
           <div class="start-banner">
             <div class="start-copy">
               <span class="start-eyebrow">简历工作台</span>
@@ -1378,8 +1415,24 @@ const stats = computed(() => [
         </div>
 
         <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
-        <div v-if="selectedResume || sampling" v-show="activeTab === 'preview'">
-          <section v-if="!sampling" class="preflight mx-auto max-w-3xl" aria-label="投递前检查">
+        <div v-if="selectedResume || sampling || snapshot" v-show="activeTab === 'preview'">
+          <section v-if="snapshot" class="preflight mx-auto max-w-3xl py-3 text-sm" aria-label="投递版本差异">
+            <p v-if="!currentTemplate" class="text-amber-800">原模板不可用，当前使用默认排版。</p>
+            <p v-if="!sourceResume" class="text-gray-600">原简历已不在简历库，以下为投递时的内容。</p>
+            <details v-else-if="differences.length">
+              <summary class="cursor-pointer font-semibold text-personal-700">与当前已保存版本有 {{ differences.length }} 处差异</summary>
+              <p class="my-2 text-xs text-gray-500">按字段和条目顺序对比，不含未保存草稿。</p>
+              <div v-for="diff in differences" :key="diff.label" class="border-t py-3">
+                <strong>{{ diff.label }}</strong>
+                <div class="mt-2 grid gap-3 whitespace-pre-wrap break-words sm:grid-cols-2">
+                  <p class="min-w-0"><span class="block text-xs text-personal-700">投递时</span>{{ diff.target || '未填写' }}</p>
+                  <p class="min-w-0"><span class="block text-xs text-gray-500">当前已保存</span>{{ diff.current || '未填写' }}</p>
+                </div>
+              </div>
+            </details>
+            <p v-else>正文和模板与当前已保存版本一致。</p>
+          </section>
+          <section v-if="!readOnly" class="preflight mx-auto max-w-3xl" aria-label="投递前检查">
             <label class="review-privacy">
               <input v-model="privatePreview" type="checkbox" :disabled="printing" />
               隐私点评版
@@ -1657,7 +1710,7 @@ const stats = computed(() => [
 .review-privacy span { margin-left: auto; color: #536767; font-size: 12px; font-weight: 400; }
 .review-privacy + .review-title { border-top: 1px solid #edf0f1; }
 [data-review-copy] .tpl-name-panel { grid-column: 1 / -1; }
-.preflight { padding: 0 20px; background: white; margin-block: 12px; border-block: 1px solid #e1e7e8; }
+.preflight { padding-inline: 20px; background: white; margin-block: 12px; border-block: 1px solid #e1e7e8; }
 .review-title, .review-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 44px; font-size: 14px; }
 .review-title { font-weight: 600; }
 .review-title span, .review-row svg { margin-left: auto; color: #14685f; font-size: 13px; flex: none; }

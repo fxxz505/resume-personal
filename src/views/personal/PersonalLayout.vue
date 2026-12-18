@@ -178,14 +178,14 @@ function navigateResults(e: KeyboardEvent) {
     <div class="desk">
       <header class="topline">
         <button class="mobile-menu" :aria-expanded="menuOpen" aria-controls="navigation" aria-label="打开导航" @click="menuOpen=true"><Menu/></button>
-        <strong>{{ navItems.find(n => n.name === route.name)?.label || '快速创建简历' }}</strong>
+        <strong>{{ navItems.find(n => n.name === route.name)?.label || (route.name === 'submission' ? '投递快照' : '快速创建简历') }}</strong>
         <button class="finder" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" @click="openCommandPalette"><Search :size="16"/>搜索功能<kbd aria-hidden="true">{{ shortcut }}</kbd></button>
       </header>
-      <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name === 'demo' ? 'workspace' : route.name">
+      <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name === 'demo' || route.name === 'submission' ? 'workspace' : route.name">
         <div v-if="!initialized" class="flex h-96 items-center justify-center">
           <Loader2 class="h-7 w-7 animate-spin text-personal-500" />
         </div>
-        <router-view v-else :key="route.name" />
+        <router-view v-else :key="route.name === 'submission' ? route.path : route.name" />
       </main>
     </div>
 

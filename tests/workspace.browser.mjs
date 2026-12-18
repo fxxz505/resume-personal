@@ -411,6 +411,44 @@ try {
   assert.equal(await tracking.getByText(/孤立提醒|面试准备/).count(), 0)
   await tracking.clock.fastForward(24 * 60 * 60 * 1000)
   await tracking.getByText('南溪设计 · 面试准备').waitFor()
+  // A submitted resume must remain viewable independently of the mutable library.
+  await tracking.evaluate(resume => {
+    const current = structuredClone(resume)
+    current.content.basicInfo.name = '当前姓名'
+    current.templateId = 'tpl-business-classic'
+    resume.content.basicInfo.name = '投递姓名'
+    resume.templateId = 'tpl-campus-fresh'
+    localStorage.resumepro_resumes = JSON.stringify([current])
+    localStorage.resumepro_applications = JSON.stringify([{
+      id: 'submitted', company: '蓝杉科技', position: '产品开发', currentStatus: 'applied', appliedDate: '2026-12-01',
+      resumeId: resume.id, submittedResume: resume, statusHistory: [],
+    }])
+  }, storedBeforeReview[0])
+  await tracking.goto(new URL('/tracking', page.url()).href)
+  await button('产品开发').click()
+  await tracking.getByRole('link', { name: '查看投递快照' }).click()
+  const submittedName = tracking.locator('.tpl-name')
+  assert.equal(await submittedName.innerText(), '投递姓名')
+  await tracking.getByText(/与当前已保存版本有 2 处差异/).click()
+  const diff = tracking.getByRole('region', { name: '投递版本差异' })
+  await diff.getByText(/当前姓名/).waitFor()
+  assert.ok(await tracking.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  const printWindow = tracking.waitForEvent('popup')
+  await button('打印快照').click()
+  const printed = await printWindow
+  assert.equal(await printed.locator('.tpl-name').innerText(), '投递姓名')
+  assert.equal(await printed.locator('.tpl-layout-campus').count(), 1)
+  assert.doesNotMatch(await printed.locator('body').innerText(), /当前姓名|当前已保存/)
+  await printed.close()
+  assert.deepEqual(await tracking.evaluate(() => JSON.parse(localStorage.resumepro_resumes).map(r => r.content.basicInfo.name)), ['当前姓名'])
+  await tracking.evaluate(() => { localStorage.resumepro_resumes = '[]' })
+  await tracking.reload()
+  await tracking.getByText(/原简历已不在简历库/).waitFor()
+  assert.equal(await submittedName.innerText(), '投递姓名')
+  await tracking.goto(new URL('/tracking/missing/resume', page.url()).href)
+  await tracking.getByText(/未找到投递快照/).waitFor()
+  assert.equal(await submittedName.count(), 0)
+  assert.equal(await tracking.evaluate(() => localStorage.resumepro_resumes), '[]')
   await tracking.close()
   const offline = await browser.newContext()
   const cached = await offline.newPage()

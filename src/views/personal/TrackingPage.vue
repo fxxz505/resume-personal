@@ -444,6 +444,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
             <template v-if="selectedApp.submittedResume">
               <p>{{ selectedApp.submittedResume.title }} · {{ selectedApp.appliedDate }}</p>
               <p class="mt-1 text-gray-500">已保存投递时的正文与模板。修改或删除原简历不会改变此快照。</p>
+              <router-link class="mr-4 mt-2 inline-block rounded-md bg-personal-700 px-3 py-2 text-white" :to="{ name: 'submission', params: { applicationId: selectedApp.id } }">查看投递快照</router-link>
               <button class="mt-2 text-personal-700 hover:underline" :disabled="store.loading.submitting" @click="restoreSubmittedCopy">创建副本并在工作台查看</button>
             </template>
             <p v-else-if="wasSubmitted(selectedApp)" class="text-gray-500">版本未知 · 这次投递未保存简历快照</p>
