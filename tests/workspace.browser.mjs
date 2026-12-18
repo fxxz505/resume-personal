@@ -247,6 +247,50 @@ try {
   assert.equal(await dialog.count(), 0)
   assert.equal(await summary.inputValue(), '用户在等待期间手动改写了简介')
   await ai.close()
+  const tracking = await browser.newPage({ timezoneId: 'Asia/Shanghai', viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+  tracking.setDefaultTimeout(6000)
+  tracking.on('pageerror', error => errors.push(error.message))
+  await tracking.clock.install({ time: new Date('2026-12-19T23:55:00+08:00') })
+  await tracking.goto(new URL('/tracking', page.url()).href)
+  await tracking.getByText('暂无投递记录').waitFor()
+  await tracking.evaluate(() => {
+    localStorage.resumepro_applications = JSON.stringify([
+      { id: 'a', company: '蓝杉科技', position: '前端工程师', currentStatus: 'applied' },
+      { id: 'b', company: '南溪设计', position: '交互设计师', currentStatus: 'interviewing' },
+    ])
+    localStorage.resumepro_reminders = JSON.stringify([
+      ['1', 'a', '询问进度', '2026-12-19T16:00:00+08:00'],
+      ['2', 'a', '提交作品', '2026-12-19T23:59:00+08:00'],
+      ['3', 'a', '发送附件', '2026-12-19T23:59:50+08:00'],
+      ['orphan', 'deleted', '孤立提醒', '2026-12-18T09:00:00+08:00'],
+      ['4', 'b', '面试准备', '2026-12-20T09:00:00+08:00'],
+    ].map(([id, applicationId, title, remindAt]) => ({ id, applicationId, title, remindAt, status: 'pending' })))
+  })
+  await tracking.reload()
+  const button = name => tracking.getByRole('button', { name, exact: true })
+  await button('今天 1').click()
+  await tracking.getByText(/提交作品/).waitFor()
+  assert.equal(await button('交互设计师').count(), 0)
+  await tracking.clock.fastForward(6 * 60 * 1000)
+  await button('交互设计师').click()
+  await button('改期').click()
+  await tracking.getByLabel('提醒时间').fill('2026-12-21T10:00')
+  await button('保存提醒').click()
+  await button('完成提醒').click()
+  await button('撤销完成').click()
+  await button('关闭').click()
+  await button('后续 1').click()
+  await tracking.getByText(/面试准备/).waitFor()
+  assert.ok(await tracking.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await tracking.reload()
+  await button('后续 1').click()
+  await tracking.getByText(/面试准备/).waitFor()
+  await tracking.goto(new URL('/analytics', page.url()).href)
+  await tracking.getByText('蓝杉科技 · 询问进度').waitFor()
+  assert.equal(await tracking.getByText(/孤立提醒|面试准备/).count(), 0)
+  await tracking.clock.fastForward(24 * 60 * 60 * 1000)
+  await tracking.getByText('南溪设计 · 面试准备').waitFor()
+  await tracking.close()
   const offline = await browser.newContext()
   const cached = await offline.newPage()
   cached.setDefaultTimeout(12000)
@@ -264,7 +308,7 @@ try {
   assert.equal(await cached.locator('#basic-name').inputValue(), 'Offline')
   await offline.close()
   assert.deepEqual(errors, [])
-  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF, backup conflict and rollback, AI review and retry, offline save and reload`)
+  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF, backup conflict and rollback, AI review and retry, follow-up scheduling, offline save and reload`)
 } finally {
   await browser?.close()
   await server.close()

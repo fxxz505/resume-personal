@@ -440,15 +440,15 @@ export const useAppStore = defineStore('app', () => {
   async function addReminder(applicationId: string, data: { title: string; note?: string; remindAt: string }) {
     const res = await api.reminders.create(applicationId, data)
     reminders.value.push({ id: String(res.data.id), applicationId: String(res.data.applicationId), title: res.data.title, note: res.data.note, remindAt: res.data.remindAt, status: res.data.status })
-    reminders.value.sort((a, b) => a.remindAt.localeCompare(b.remindAt))
+    await fetchDueReminders()
     toast.success('提醒已创建')
   }
 
-  async function updateReminder(id: string, data: { status?: 'pending' | 'completed' | 'cancelled' }) {
+  async function updateReminder(id: string, data: Partial<Pick<ApplicationReminder, 'status' | 'title' | 'note' | 'remindAt'>>) {
     const res = await api.reminders.update(id, data)
     const index = reminders.value.findIndex(item => item.id === id)
-    if (index !== -1) reminders.value[index] = { ...reminders.value[index], status: res.data.status, completedAt: res.data.completedAt }
-    dueReminders.value = dueReminders.value.filter(item => item.id !== id || res.data.status === 'pending')
+    if (index !== -1) reminders.value[index] = { ...reminders.value[index], ...data, completedAt: res.data.completedAt }
+    await fetchDueReminders()
   }
 
   // --- 数据看板 ---

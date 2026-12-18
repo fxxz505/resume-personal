@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useFollowUps } from '@/composables/useFollowUps'
 import { useAppStore } from '@/stores/app'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
@@ -13,22 +14,19 @@ use([CanvasRenderer, BarChart, LineChart, PieChart, ScatterChart, GridComponent,
 const store = useAppStore()
 const d = computed(() => store.dashboardData)
 const notificationState = ref(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
-const now = ref(Date.now())
-const dueReminders = computed(() => store.dueReminders)
-const overdueReminders = computed(() => dueReminders.value.filter(item => new Date(item.remindAt).getTime() < now.value))
-const todayReminders = computed(() => dueReminders.value.filter(item => {
-  const date = new Date(item.remindAt)
-  const current = new Date(now.value)
-  return date.getFullYear() === current.getFullYear()
-    && date.getMonth() === current.getMonth()
-    && date.getDate() === current.getDate()
-}))
+const { tasks, bucket } = useFollowUps()
+const companies = computed(() => new Map(store.applications.map(app => [app.id, app.company])))
+const dueReminders = computed(() => [...tasks.value.values()].flat()
+  .filter(item => bucket(Date.parse(item.remindAt)) !== 'later')
+  .sort((a, b) => Date.parse(a.remindAt) - Date.parse(b.remindAt)))
+const overdueReminders = computed(() => dueReminders.value.filter(item => bucket(Date.parse(item.remindAt)) === 'late'))
+const todayReminders = computed(() => dueReminders.value.filter(item => bucket(Date.parse(item.remindAt)) === 'today'))
 
 async function enableNotifications() {
   if (typeof Notification === 'undefined') return
   notificationState.value = await Notification.requestPermission()
   if (notificationState.value === 'granted') {
-    for (const reminder of dueReminders.value) {
+    for (const reminder of overdueReminders.value) {
       new Notification(`ResumePro 提醒：${reminder.title}`, { body: reminder.note || '请及时处理这条手动创建的跟进提醒。' })
     }
   }
@@ -43,8 +41,7 @@ async function generateAiAnalysis() {
 }
 
 onMounted(async () => {
-  now.value = Date.now()
-  await Promise.all([store.fetchDueReminders(), store.fetchDashboard()])
+  await Promise.all([store.fetchReminders(), store.fetchDashboard()])
 })
 
 // 安全访问辅助函数
@@ -272,20 +269,20 @@ function exportReport() {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 class="flex items-center gap-2 text-sm font-bold text-amber-900"><Bell class="h-4 w-4" /> 今日待办提醒</h2>
-          <p class="mt-1 text-xs text-amber-800">仅展示你手动创建且已到期的提醒；不会同步招聘网站或邮箱状态。</p>
+          <p class="mt-1 text-xs text-amber-800">包含已逾期和今天剩余的提醒，按跟进时间排序。</p>
         </div>
         <button v-if="notificationState === 'default'" class="rounded border border-amber-300 bg-white px-3 py-1.5 text-xs text-amber-800 hover:bg-amber-100" @click="enableNotifications">开启浏览器提醒</button>
         <span v-else-if="notificationState === 'granted'" class="text-xs text-emerald-700">浏览器提醒已授权</span>
         <span v-else-if="notificationState === 'denied'" class="text-xs text-gray-500">浏览器提醒已被拒绝</span>
       </div>
       <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div class="rounded bg-white/80 p-3"><p class="text-xl font-bold text-amber-800">{{ todayReminders.length }}</p><p class="text-[10px] text-gray-500">今天到期</p></div>
+        <div class="rounded bg-white/80 p-3"><p class="text-xl font-bold text-amber-800">{{ todayReminders.length }}</p><p class="text-[10px] text-gray-500">今天剩余</p></div>
         <div class="rounded bg-white/80 p-3"><p class="text-xl font-bold text-red-600">{{ overdueReminders.length }}</p><p class="text-[10px] text-gray-500">已经逾期</p></div>
         <div class="rounded bg-white/80 p-3"><p class="text-xl font-bold text-gray-700">{{ dueReminders.length }}</p><p class="text-[10px] text-gray-500">待处理合计</p></div>
       </div>
       <div v-if="dueReminders.length" class="mt-3 space-y-2">
         <div v-for="item in dueReminders" :key="item.id" class="flex items-center justify-between gap-3 rounded bg-white px-3 py-2 text-xs">
-          <div><p class="font-medium text-gray-800">{{ item.title }}</p><p class="mt-0.5 text-gray-500">{{ new Date(item.remindAt).toLocaleString('zh-CN') }}{{ item.note ? ` · ${item.note}` : '' }}</p></div>
+          <div><p class="font-medium text-gray-800">{{ companies.get(item.applicationId) }} · {{ item.title }}</p><p class="mt-0.5 text-gray-500">{{ new Date(item.remindAt).toLocaleString('zh-CN') }}{{ item.note ? ` · ${item.note}` : '' }}</p></div>
           <button class="flex shrink-0 items-center gap-1 text-personal-700 hover:underline" @click="completeReminder(item.id)"><Check class="h-3 w-3" /> 完成</button>
         </div>
       </div>

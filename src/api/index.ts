@@ -1244,7 +1244,7 @@ export const reminderApi = {
     const list = getItem<any[]>(STORAGE_KEYS.reminders, [])
     const index = list.findIndex(item => String(item.id) === String(id))
     if (index === -1) throw new ApiError(ErrorCodes.NOT_FOUND, '提醒不存在', 404)
-    list[index] = { ...list[index], ...data, completedAt: data.status === 'completed' ? new Date().toISOString() : list[index].completedAt }
+    list[index] = { ...list[index], ...data, completedAt: data.status === 'completed' ? new Date().toISOString() : data.status === 'pending' ? undefined : list[index].completedAt }
     setItem(STORAGE_KEYS.reminders, list)
     return { code: 0, message: 'success', data: list[index], timestamp: Date.now() }
   },

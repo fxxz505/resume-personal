@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useFollowUps, type Period } from '@/composables/useFollowUps'
 import { useRouter } from 'vue-router'
 import { wasSubmitted } from '@/utils/analyticsContext'
 import { useAppStore } from '@/stores/app'
 import { kanbanStatusConfig } from '@/constants/kanbanConfig'
 import { displayJobSource } from '@/utils/jobPresentation'
-import type { ApplicationStatus, Application } from '@/types'
+import type { ApplicationStatus, Application, ApplicationReminder } from '@/types'
 import {
   Plus, MapPin, Calendar, Clock, ChevronRight, X, Filter, List, Loader2, Trash2, ExternalLink, Bell, Check
 } from 'lucide-vue-next'
@@ -24,8 +25,24 @@ const viewMode = ref<'list' | 'timeline'>('list')
 
 const filterStatus = ref<ApplicationStatus | 'all'>('all')
 const query = ref('')
-const hasFilters = computed(() => filterStatus.value !== 'all' || !!query.value.trim())
-const filteredApps = computed(() => {
+const followOptions = [
+  { key: 'late', label: '已逾期' }, { key: 'today', label: '今天' }, { key: 'later', label: '后续' },
+] as const
+const period = ref<Period | null>(null)
+const { tasks, tick, now, bucket } = useFollowUps()
+function nextTask(id: string, filter = period.value) {
+  return tasks.value.get(id)?.find(item => !filter || bucket(Date.parse(item.remindAt)) === filter)
+}
+function taskLabel(id: string) {
+  const item = nextTask(id)
+  if (!item) return ''
+  const date = new Date(item.remindAt)
+  const when = bucket(date.getTime())
+  const time = date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+  return `${when === 'late' ? '已逾期 · ' : when === 'today' ? '今天 · ' : ''}${time} · ${item.title}`
+}
+const hasFilters = computed(() => !!period.value || filterStatus.value !== 'all' || !!query.value.trim())
+const matchingApps = computed(() => {
   const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
   return store.applications.filter(app => {
     if (filterStatus.value !== 'all' && app.currentStatus !== filterStatus.value) return false
@@ -33,6 +50,13 @@ const filteredApps = computed(() => {
     return terms.every(term => text.includes(term))
   })
 })
+
+const followCounts = computed(() => followOptions.map(opt => ({
+  ...opt, count: matchingApps.value.filter(app => nextTask(app.id, opt.key)).length,
+})))
+const filteredApps = computed(() => !period.value ? matchingApps.value : matchingApps.value
+  .filter(app => nextTask(app.id))
+  .sort((a, b) => Date.parse(nextTask(a.id)!.remindAt) - Date.parse(nextTask(b.id)!.remindAt)))
 
 const statusOptions = [
   { value: 'all', label: '全部' },
@@ -49,11 +73,29 @@ const selectedApp = ref<Application | null>(null)
 const showDetail = ref(false)
 const showReminderForm = ref(false)
 const reminder = ref({ title: '跟进 HR', note: '', remindAt: '' })
+const editingReminder = ref('')
+const savingReminder = ref(false)
+const reminderError = ref('')
+function resetReminder() {
+  editingReminder.value = ''
+  showReminderForm.value = false
+  reminderError.value = ''
+  reminder.value = { title: '跟进 HR', note: '', remindAt: '' }
+}
+function editReminder(item: ApplicationReminder) {
+  resetReminder()
+  const time = new Date(item.remindAt)
+  const local = new Date(time.getTime() - time.getTimezoneOffset() * 60000)
+  reminder.value = { title: item.title, note: item.note || '', remindAt: local.toISOString().slice(0, 16) }
+  editingReminder.value = item.id
+  showReminderForm.value = true
+}
 const appReminders = computed(() => selectedApp.value
   ? store.reminders.filter(item => item.applicationId === selectedApp.value!.id)
   : [])
 
 function openDetail(app: Application) {
+  resetReminder()
   chosenResume.value = app.resumeId || ''
   selectedApp.value = app
   showDetail.value = true
@@ -112,17 +154,30 @@ async function removeApplication(appId: string) {
 }
 
 async function createReminder() {
-  if (!selectedApp.value || !reminder.value.title.trim() || !reminder.value.remindAt) return
-  await store.addReminder(selectedApp.value.id, {
-    title: reminder.value.title.trim(), note: reminder.value.note.trim() || undefined,
-    remindAt: new Date(reminder.value.remindAt).toISOString(),
-  })
-  showReminderForm.value = false
-  reminder.value = { title: '跟进 HR', note: '', remindAt: '' }
+  if (!selectedApp.value || savingReminder.value) return
+  const date = new Date(reminder.value.remindAt)
+  if (!reminder.value.title.trim() || !Number.isFinite(date.getTime())) {
+    reminderError.value = '请填写提醒标题和有效时间'
+    return
+  }
+  const data = { title: reminder.value.title.trim(), note: reminder.value.note.trim(), remindAt: date.toISOString() }
+  savingReminder.value = true
+  try {
+    if (editingReminder.value) await store.updateReminder(editingReminder.value, data)
+    else await store.addReminder(selectedApp.value.id, data)
+    resetReminder()
+    tick()
+  } catch {
+    reminderError.value = '提醒未保存，请检查本地存储空间后重试'
+  } finally { savingReminder.value = false }
 }
 
-async function completeReminder(id: string) {
-  await store.updateReminder(id, { status: 'completed' })
+async function toggleReminder(item: ApplicationReminder) {
+  try {
+    await store.updateReminder(item.id, { status: item.status === 'completed' ? 'pending' : 'completed' })
+    resetReminder()
+    tick()
+  } catch { reminderError.value = '提醒状态未更新，请重试' }
 }
 
 // 打开职位链接
@@ -151,7 +206,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl p-6 font-mono">
+  <div class="mx-auto max-w-5xl p-6">
     <!-- 标题 -->
     <div class="mb-6 flex items-center justify-between">
       <div>
@@ -178,7 +233,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
       <input v-model="query" type="search" aria-label="搜索投递记录" placeholder="搜索公司、岗位、地点或渠道"
         class="min-w-0 flex-1 rounded-md border border-gray-200 px-3 py-2 focus:border-personal-500" />
       <span role="status" class="text-gray-500">{{ filteredApps.length }} 条</span>
-      <button v-if="hasFilters" class="text-personal-700 hover:underline" @click="query = ''; filterStatus = 'all'">清除筛选</button>
+      <button v-if="hasFilters" class="text-personal-700 hover:underline" @click="query = ''; filterStatus = 'all'; period = null">清除筛选</button>
     </div>
     <div class="mb-4 flex items-center gap-2 overflow-x-auto scrollbar-thin">
       <Filter class="h-3 w-3 shrink-0 text-gray-400" />
@@ -191,6 +246,14 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
         @click="filterStatus = opt.value as ApplicationStatus | 'all'"
       >
         {{ opt.label }}
+      </button>
+    </div>
+
+    <div v-if="tasks.size || period" class="follow-strip" role="group" aria-label="按跟进时间筛选岗位">
+      <span><Bell :size="15" /> 跟进</span>
+      <button v-for="opt in followCounts" :key="opt.key" :aria-pressed="period === opt.key"
+        @click="period = period === opt.key ? null : opt.key">
+        {{ opt.label }} <b>{{ opt.count }}</b>
       </button>
     </div>
 
@@ -215,12 +278,13 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
       >
         <div class="min-w-0 lg:col-span-6">
           <div class="flex min-w-0 items-center gap-2">
-            <h3 class="truncate text-sm font-semibold text-gray-800">{{ app.position }}</h3>
+            <h3 class="truncate text-sm font-semibold text-gray-800"><button class="max-w-full truncate text-left" @click.stop="openDetail(app)">{{ app.position }}</button></h3>
             <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="kanbanStatusConfig[app.currentStatus].bgColor + ' ' + kanbanStatusConfig[app.currentStatus].color">
               {{ kanbanStatusConfig[app.currentStatus].title }}
             </span>
           </div>
           <p class="mt-0.5 truncate text-xs text-gray-400">{{ displayApplicationMeta(app) }}</p>
+          <p v-if="nextTask(app.id)" class="next-task" :class="{ late: Date.parse(nextTask(app.id)!.remindAt) < now }"><Bell :size="13"/>{{ taskLabel(app.id) }}</p>
         </div>
 
         <div class="grid min-w-0 grid-cols-3 gap-3 text-xs text-gray-400 lg:col-span-5">
@@ -265,6 +329,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
               <div>
                 <h3 class="text-sm font-semibold text-gray-800">{{ app.position }} @ {{ app.company }}</h3>
                 <p class="mt-0.5 text-xs text-gray-400">{{ [app.location, displayApplicationSalary(app), displayApplicationSource(app)].filter(Boolean).join(' / ') }}</p>
+          <p v-if="nextTask(app.id)" class="next-task" :class="{ late: Date.parse(nextTask(app.id)!.remindAt) < now }"><Bell :size="13"/>{{ taskLabel(app.id) }}</p>
               </div>
               <div class="flex items-center gap-2">
                 <span class="rounded px-2 py-0.5 text-[10px] font-medium" :class="kanbanStatusConfig[app.currentStatus].bgColor + ' ' + kanbanStatusConfig[app.currentStatus].color">
@@ -330,7 +395,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
 
           <section class="mt-4 border-t border-gray-100 pt-4">
             <div class="mb-2 flex items-center justify-between">
-              <p class="text-xs font-medium text-gray-700">Job details</p>
+              <p class="text-xs font-medium text-gray-700">职位详情</p>
               <a
                 v-if="selectedApp.jobUrl"
                 :href="selectedApp.jobUrl"
@@ -353,18 +418,24 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
           <section class="mt-4 border-t border-gray-100 pt-4" aria-labelledby="reminders-title">
             <div class="mb-2 flex items-center justify-between">
               <p id="reminders-title" class="text-xs font-medium text-gray-700">跟进提醒</p>
-              <button class="flex items-center gap-1 text-xs text-personal-700 hover:underline" @click="showReminderForm = !showReminderForm"><Bell class="h-3 w-3" /> 新建</button>
+              <button class="flex items-center gap-1 text-xs text-personal-700 hover:underline" @click="showReminderForm ? resetReminder() : showReminderForm = true"><Bell class="h-3 w-3" /> {{ showReminderForm ? '取消' : '新建' }}</button>
             </div>
             <form v-if="showReminderForm" class="mb-3 space-y-2 border border-personal-100 bg-personal-50 p-3" @submit.prevent="createReminder">
               <input v-model="reminder.title" aria-label="提醒标题" class="w-full border border-gray-200 px-2 py-1.5 text-xs" placeholder="提醒标题" />
               <input v-model="reminder.remindAt" aria-label="提醒时间" type="datetime-local" class="w-full border border-gray-200 px-2 py-1.5 text-xs" />
               <input v-model="reminder.note" aria-label="提醒备注" class="w-full border border-gray-200 px-2 py-1.5 text-xs" placeholder="备注（可选）" />
-              <button class="bg-personal-700 px-2 py-1 text-xs text-white">保存提醒</button>
+              <button class="rounded bg-personal-700 px-3 py-2 text-xs text-white" :disabled="savingReminder">保存提醒</button>
             </form>
             <p v-if="appReminders.length === 0" class="text-xs text-gray-400">尚无提醒</p>
-            <div v-for="item in appReminders" :key="item.id" class="mb-1 flex items-center justify-between bg-gray-50 px-2 py-1.5 text-xs">
-              <span :class="item.status === 'completed' ? 'text-gray-400 line-through' : 'text-gray-700'">{{ item.title }} · {{ new Date(item.remindAt).toLocaleString('zh-CN') }}</span>
-              <button v-if="item.status === 'pending'" class="text-personal-700 hover:text-personal-900" title="完成提醒" @click="completeReminder(item.id)"><Check class="h-3.5 w-3.5" /></button>
+            <p v-if="reminderError" role="alert" class="py-2 text-xs text-red-700">{{ reminderError }}</p>
+            <div v-for="item in appReminders" :key="item.id" class="reminder-row">
+              <div class="min-w-0 flex-1">
+                <strong :class="{ 'line-through text-gray-500': item.status === 'completed' }">{{ item.title }}</strong>
+                <p>{{ new Date(item.remindAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) }}</p>
+                <p v-if="item.note">{{ item.note }}</p>
+              </div>
+              <button v-if="item.status === 'pending'" :disabled="showReminderForm" @click="editReminder(item)">改期</button>
+              <button v-if="item.status !== 'cancelled'" :disabled="showReminderForm" @click="toggleReminder(item)">{{ item.status === 'pending' ? '完成提醒' : '撤销完成' }}</button>
             </div>
           </section>
 
@@ -496,3 +567,21 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
     </teleport>
   </div>
 </template>
+
+<style scoped>
+.follow-strip, .follow-strip span, .follow-strip button, .next-task, .reminder-row { display: flex; align-items: center; gap: 7px; }
+.follow-strip { margin-bottom: 16px; padding: 6px 10px; border-block: 1px solid #dae5e4; color: #415b5a; font-size: 13px; flex-wrap: wrap; }
+.follow-strip button, .reminder-row button { padding: 7px 10px; border-radius: 6px; color: #15655b; }
+.follow-strip button:hover, .reminder-row button:hover { background: #e4f1ee; }
+.follow-strip button[aria-pressed=true] { background: #155e55; color: white; }
+.next-task { margin-top: 7px; font-size: 13px; color: #13665b; overflow-wrap: anywhere; }
+.next-task.late { color: #a34613; }
+.next-task svg { flex: none; }
+.reminder-row { padding: 10px 0; border-top: 1px solid #e6eeec; font-size: 13px; overflow-wrap: anywhere; }
+.reminder-row p { color: #52646a; }
+.reminder-row button:disabled { opacity: .45; }
+@media(max-width: 520px) {
+  .follow-strip { gap: 3px; padding-inline: 0; justify-content: space-between; }
+  .follow-strip button, .reminder-row button { padding-inline: 5px; }
+}
+</style>
