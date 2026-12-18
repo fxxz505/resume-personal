@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
-import { resumePdfFileName } from '../src/utils/resumePdf.ts'
+import { resumePdfFileName, resumeWebLink } from '../src/utils/resumePdf.ts'
 import { groupTechnicalSkills } from '../src/utils/skillGroups.ts'
 import { readFile } from 'node:fs/promises'
+
+assert.equal(resumeWebLink(' https://example.org/项目 '), 'https://example.org/%E9%A1%B9%E7%9B%AE')
+for (const unsafe of ['javascript:alert(1)', 'data:text/html,test', '//example.org', 'https://fake.test@site.test', 'https://bad link', null]) {
+  assert.equal(resumeWebLink(unsafe), undefined)
+}
 
 const resume = {
   title: '张三-前端开发',

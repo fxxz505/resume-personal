@@ -9,7 +9,7 @@ import {
 } from 'lucide-vue-next'
 import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent, ResumeSectionKey } from '@/types'
 import { api, extractTextWithOcr, reparseResumeText } from '@/api'
-import { printPreviewAsPdf } from '@/utils/resumePdf'
+import { printPreviewAsPdf, resumeWebLink } from '@/utils/resumePdf'
 import { getSuggestionTargetLabel, normalizeSuggestionSection } from '@/utils/suggestionTarget'
 import { groupTechnicalSkills } from '@/utils/skillGroups'
 import { buildWordDiff, findUnverifiedResumeClaims } from '@/utils/aiReview'
@@ -1254,6 +1254,9 @@ const stats = computed(() => [
                 <div class="flex items-center justify-between"><label class="text-[10px] text-gray-400">项目成果</label><button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-30" :disabled="fieldOptimizing || !String(proj.result || '').trim()" @click="openFieldOptimization(findEditableAiTarget(`projects.${idx}.result`)!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button></div>
                 <textarea v-model="proj.result" rows="1" placeholder="量化成果 如 性能提升 40%" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none"></textarea>
               </div>
+              <label class="mt-3 block text-xs text-gray-600">项目链接（选填）
+                <input v-model.trim="proj.link" type="url" class="mt-1 w-full" placeholder="https://example.com/project" />
+              </label>
             </div>
             <div v-if="editContent.projects.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
               暂无项目经历，点击"添加"按钮新增
@@ -1323,7 +1326,7 @@ const stats = computed(() => [
               <div v-if="editContent.basicInfo.phone"><dt>电话</dt><dd>{{ editContent.basicInfo.phone }}</dd></div>
               <div v-if="editContent.basicInfo.email"><dt>邮箱</dt><dd>{{ editContent.basicInfo.email }}</dd></div>
               <div v-if="editContent.basicInfo.location"><dt>所在地</dt><dd>{{ editContent.basicInfo.location }}</dd></div>
-              <div v-for="link in editContent.basicInfo.links" :key="link"><dt>链接</dt><dd>{{ link }}</dd></div>
+              <div v-for="link in editContent.basicInfo.links" :key="link"><dt>链接</dt><dd><a v-if="resumeWebLink(link)" :href="resumeWebLink(link)" target="_blank" rel="noopener noreferrer">{{ link }}</a><template v-else>{{ link }}</template></dd></div>
               <div v-if="!editContent.basicInfo.phone && !editContent.basicInfo.email && !editContent.basicInfo.location && !editContent.basicInfo.links?.length" class="tpl-contact-empty">请在编辑区补充电话、邮箱和所在地</div>
             </dl>
             <div v-if="templateConfig.showPhoto" class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
@@ -1337,7 +1340,7 @@ const stats = computed(() => [
               <!-- 教育背景 -->
               <div v-if="section === 'education' && editContent.education.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">教育背景</h2>
-                <div v-for="(edu, idx) in editContent.education" :key="idx" class="mb-3">
+                <div v-for="(edu, idx) in editContent.education" :key="idx" class="tpl-entry mb-3">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ edu.school }} · {{ edu.major }}</h3>
                     <span class="text-xs text-gray-400">{{ edu.startDate }} - {{ edu.endDate }}</span>
@@ -1353,7 +1356,7 @@ const stats = computed(() => [
               <!-- 工作经历 -->
               <div v-if="section === 'experience' && editContent.experience.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">工作经历</h2>
-                <div v-for="(exp, idx) in editContent.experience" :key="idx" class="mb-4">
+                <div v-for="(exp, idx) in editContent.experience" :key="idx" class="tpl-entry mb-4">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ exp.company }} · {{ exp.position }}</h3>
                     <span class="text-xs text-gray-400">{{ exp.startDate }} - {{ exp.endDate }}</span>
@@ -1367,7 +1370,7 @@ const stats = computed(() => [
               <!-- 项目经历 -->
               <div v-if="section === 'projects' && editContent.projects.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">项目经历</h2>
-                <div v-for="(proj, idx) in editContent.projects" :key="idx" class="mb-4">
+                <div v-for="(proj, idx) in editContent.projects" :key="idx" class="tpl-entry mb-4">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ proj.name }}<template v-if="proj.role"> · {{ proj.role }}</template></h3>
                   </div>
@@ -1375,7 +1378,7 @@ const stats = computed(() => [
                     <li v-for="(point, pointIndex) in splitResumePoints(proj.description)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li>
                   </ul>
                   <p v-if="proj.techStack?.length" class="mt-1 text-xs text-gray-500">技术：{{ proj.techStack.join('、') }}</p>
-                  <p v-if="proj.link" class="mt-1 break-all text-xs text-gray-500">{{ proj.link }}</p>
+                  <p v-if="proj.link" class="mt-1 break-all text-xs text-gray-500"><a v-if="resumeWebLink(proj.link)" :href="resumeWebLink(proj.link)" target="_blank" rel="noopener noreferrer">{{ proj.link }}</a><template v-else>{{ proj.link }}</template></p>
                   <ul v-if="proj.result" class="mt-1 space-y-1 text-sm tpl-text-primary"><li v-for="(point, pointIndex) in splitResumePoints(proj.result)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li></ul>
                 </div>
               </div>
@@ -1569,6 +1572,7 @@ const stats = computed(() => [
 .tpl-contact-grid > div { display: flex; min-width: 0; gap: 0.45rem; }
 .tpl-contact-grid dt { flex: 0 0 auto; color: #6b7280; font-weight: 600; }
 .tpl-contact-grid dd { min-width: 0; margin: 0; color: #374151; overflow-wrap: anywhere; }
+.tpl-resume a { color: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .tpl-contact-empty { grid-column: 1 / -1; color: #9ca3af; }
 .tpl-photo-slot { display: flex; width: 5.4rem; height: 6.6rem; align-items: center; justify-content: center; border: 1px solid #9ca3af; background: #fafafa; color: #6b7280; font-size: 0.7rem; letter-spacing: 0.12em; }
 .tpl-summary { margin: 0.9rem 0 0; color: #374151; font-size: 0.92rem; line-height: 1.65; }
