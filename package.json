@@ -12,7 +12,8 @@
     "check": "vue-tsc -b",
     "lint": "eslint . --ext .ts,.vue",
     "lint:fix": "eslint . --ext .ts,.vue --fix",
-    "verify": "npm run test && npm run check && npm run lint && npm run build"
+    "verify": "npm run test && npm run check && npm run lint && npm run build",
+    "test:browser": "node tests/workspace.browser.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",
@@ -37,6 +38,7 @@
     "autoprefixer": "^10.4.17",
     "eslint": "^8.56.0",
     "eslint-plugin-vue": "^9.20.1",
+    "playwright": "^1.66.1",
     "postcss": "^8.4.35",
     "tailwindcss": "^3.4.1",
     "typescript": "^5.9.3",

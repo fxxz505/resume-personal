@@ -17,6 +17,8 @@ import { hasExcessiveContentLoss } from '@/utils/aiContentRetention'
 import { getItem, removeItem, setItem, STORAGE_KEYS } from '@/api/localDb'
 import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
 
+import { sampleResume } from '@/utils/sampleResume'
+
 const store = useAppStore()
 const toast = useToast()
 const route = useRoute()
@@ -32,8 +34,11 @@ const importDraft = ref<{ file: File; content: ResumeContent; sourceText: string
 const selectedResume = computed(() => store.resumes.find(r => r.id === selectedResumeId.value))
 
 /** 当前简历对应的模板配置（用于预览模式渲染） */
+const sampling = ref(false)
+const sampleStyle = ref('tpl-business-classic')
 const currentTemplate = computed<ResumeTemplate | null>(() => {
   const resume = selectedResume.value
+  if (sampling.value) return store.templates.find(t => t.id === sampleStyle.value) || null
   if (!resume || !resume.templateId) return null
   return store.templates.find(t => t.id === resume.templateId) || null
 })
@@ -389,6 +394,27 @@ const extraFields = [
 ] as const
 const moreTools = ref(false)
 const creating = ref(false)
+function toggleSample(show: boolean) {
+  sampling.value = show
+  activeTab.value = show ? 'preview' : 'edit'
+  editContent.value = show ? mergeContent(cloneContent(sampleResume)) : defaultContent()
+}
+
+async function copySample() {
+  if (creating.value) return
+  creating.value = true
+  try {
+    const resume = await store.createResume({
+      title: '示例简历 · 请替换为真实经历', templateId: sampleStyle.value,
+      content: cloneContent(editContent.value),
+    })
+    sampling.value = false
+    selectedResumeId.value = resume.id
+    activeTab.value = 'edit'
+  } catch { toast.error('无法创建副本，请检查本地存储空间') }
+  finally { creating.value = false }
+}
+
 async function startBlank() {
   if (creating.value) return
   creating.value = true
@@ -1026,6 +1052,14 @@ const stats = computed(() => [
       </div>
     </div>
 
+    <div v-if="sampling" class="sample-tools">
+      <button :disabled="creating" @click="toggleSample(false)">← 返回</button>
+      <span>虚构示例 · 复制后请替换为真实经历</span>
+      <select v-model="sampleStyle" aria-label="示例模板">
+        <option v-for="item in store.templates" :key="item.id" :value="item.id">{{ item.name }}</option>
+      </select>
+      <button class="sample-copy" :disabled="creating" @click="copySample">复制并编辑</button>
+    </div>
     <!-- 主体区域 -->
     <div class="flex flex-1 overflow-hidden">
       <!-- 编辑/预览区 -->
@@ -1034,13 +1068,16 @@ const stats = computed(() => [
         <div v-if="store.loading.resumes" class="flex h-full items-center justify-center">
           <Loader2 class="h-6 w-6 animate-spin text-personal-500" />
         </div>
-        <div v-else-if="!selectedResume" class="onboard">
+        <div v-else-if="!selectedResume && !sampling" class="onboard">
           <div class="start-banner">
             <div class="start-copy">
               <span class="start-eyebrow">简历工作台</span>
               <h1>从一份简历开始</h1>
               <p>分步填写个人经历，或导入已有简历。<br>在本地编辑、预览并导出 PDF，无需配置 AI。</p>
-              <button class="primary-start" @click="router.push('/quick-create')">快速创建简历 <ArrowRight :size="18"/></button>
+              <div class="start-actions">
+                <button class="primary-start" @click="router.push('/quick-create')">快速创建简历 <ArrowRight :size="18"/></button>
+                <button class="sample-start" :disabled="creating || uploadingResume" @click="toggleSample(true)">查看示例</button>
+              </div>
             </div>
             <div class="sheet-art" aria-hidden="true">
               <div class="back-sheet"></div><div class="paper"><i></i><b></b><em></em><strong></strong><em></em><em></em><em></em><strong></strong><em></em><em></em><em></em></div>
@@ -1274,7 +1311,7 @@ const stats = computed(() => [
         </div>
 
         <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
-        <div v-if="selectedResume" v-show="activeTab === 'preview'">
+        <div v-if="selectedResume || sampling" v-show="activeTab === 'preview'">
         <div ref="resumePreview" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
           <!-- 头部：姓名 + 联系方式 + 个人简介 -->
           <header class="tpl-identity-card" :class="headerClass">
@@ -1289,7 +1326,7 @@ const stats = computed(() => [
               <div v-for="link in editContent.basicInfo.links" :key="link"><dt>链接</dt><dd>{{ link }}</dd></div>
               <div v-if="!editContent.basicInfo.phone && !editContent.basicInfo.email && !editContent.basicInfo.location && !editContent.basicInfo.links?.length" class="tpl-contact-empty">请在编辑区补充电话、邮箱和所在地</div>
             </dl>
-            <div class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
+            <div v-if="templateConfig.showPhoto" class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
           </header>
           <p v-if="editContent.basicInfo.summary" class="tpl-summary">{{ editContent.basicInfo.summary }}</p>
 
@@ -1523,6 +1560,7 @@ const stats = computed(() => [
 }
 
 /* 头部分隔线（默认左对齐） */
+.tpl-identity-card:not(:has(.tpl-photo-slot)) { grid-template-columns: minmax(8rem, 0.9fr) minmax(0, 2fr); }
 .tpl-identity-card { display: grid; grid-template-columns: minmax(8rem, 0.9fr) minmax(0, 2fr) 5.4rem; align-items: center; gap: 1.25rem; min-height: 7.25rem; padding: 0 0 1rem; border-bottom: 2px solid var(--tpl-primary); }
 .tpl-name-panel { align-self: stretch; display: flex; flex-direction: column; justify-content: center; border-right: 1px solid #e5e7eb; }
 .tpl-name-label { margin: 0 0 0.45rem; color: var(--tpl-primary); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.16em; }
@@ -1739,7 +1777,12 @@ const stats = computed(() => [
 .tpl-layout-single-column .tpl-section-title {
   font-weight: 800;
 }
-@media (max-width: 700px) {
+@media screen and (max-width: 740px) {
+  .tpl-layout-creative .tpl-identity-card,
+  .tpl-layout-product .tpl-identity-card { margin: -20px -20px 1.25rem; padding: 20px; }
+  .tpl-section .justify-between { flex-wrap: wrap; gap: 4px 12px; }
+
+  .tpl-identity-card:not(:has(.tpl-photo-slot)) { grid-template-columns: minmax(0, 1fr); min-height: auto; }
   .tpl-identity-card { grid-template-columns: 1fr 4.6rem; gap: 0.9rem; }
   .tpl-name-panel { border-right: 0; }
   .tpl-contact-grid { grid-column: 1 / -1; grid-row: 2; }
