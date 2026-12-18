@@ -12,7 +12,7 @@ import type {
   Resume, AnalysisResult, Application, JobListing,
   ModelConfig, ApiKey, ApplicationStatus, Suggestion, CoverLetter,
   ResumeTemplate, ResumeVersion, ATSCheckResult,
-  ResumeCustomization, ABTestVariant, InterviewReview, InterviewReviewQuestion, ResumeContent, AnalyticsInsight, ProjectItem,
+  ResumeCustomization, KeywordAction, ABTestVariant, InterviewReview, InterviewReviewQuestion, ResumeContent, AnalyticsInsight, ProjectItem,
 } from '@/types'
 import {
   STORAGE_KEYS, getItem, setItem, genId, delay,
@@ -2225,6 +2225,26 @@ ${resumeContext}
     list.push(customization)
     setItem(STORAGE_KEYS.customizations, list)
     return { code: 0, message: 'success', data: customization, timestamp: Date.now() }
+  },
+
+  recordKeyword(id: string, keyword: string, decision: KeywordAction['decision'] | null, evidence: string, previous?: KeywordAction) {
+    const list = getItem<ResumeCustomization[]>(STORAGE_KEYS.customizations, [])
+    const draft = list.find(item => item.id === id)
+    if (!draft?.missingKeywords.includes(keyword)) throw new Error('定制记录已变更，请重新打开')
+    const actions = draft.keywordActions || []
+    if (JSON.stringify(actions.find(item => item.keyword === keyword)) !== JSON.stringify(previous)) {
+      throw new Error('另一页已修改此项，请保留当前输入并刷新后核对')
+    }
+    if (decision === 'add_evidence' && (!evidence.trim() || evidence.trim().length > 500)) {
+      throw new Error('请输入 1 至 500 字的经历依据')
+    }
+    draft.keywordActions = actions.filter(item => item.keyword !== keyword)
+    if (decision) draft.keywordActions.push({
+      keyword, decision, updatedAt: new Date().toISOString(),
+      evidence: decision === 'add_evidence' ? evidence.trim() : undefined,
+    })
+    setItem(STORAGE_KEYS.customizations, list)
+    return draft.keywordActions
   },
 
   async delete(id: string): Promise<ApiResponse<null>> {

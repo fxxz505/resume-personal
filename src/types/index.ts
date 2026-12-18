@@ -307,7 +307,15 @@ export interface ATSIssue {
 }
 
 // ========== 简历定制化引擎 ==========
+export interface KeywordAction {
+  keyword: string
+  decision: 'add_evidence' | 'not_applicable' | 'defer'
+  evidence?: string
+  updatedAt: string
+}
+
 export interface ResumeCustomization {
+  keywordActions?: KeywordAction[]
   jobId?: string
   mode?: 'local' | 'ai'
   originalSummary?: string

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import KeywordReview from '@/components/KeywordReview.vue'
+import { kanbanStatusConfig } from '@/constants/kanbanConfig'
 import { useRoute } from 'vue-router'
 import { ArrowRight, FileText, Trash2 } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
@@ -97,6 +99,8 @@ function remove(item: ResumeCustomization) {
         <div><strong>已有依据</strong><p class="text-emerald-700">{{ draft.matchedKeywords.join('、') || '暂无' }}</p></div>
         <div><strong>待核对 · 未自动添加</strong><p class="text-amber-800">{{ draft.missingKeywords.join('、') || '暂无' }}</p></div>
       </div>
+      <KeywordReview :key="draft.id" :draft="draft" :editable="!saved" :summary="summary"
+        @saved="draft.keywordActions = $event" @append="summary = [summary.trim(), $event].filter(Boolean).join('\n')" />
       <details v-if="draft.coverLetter"><summary>求职信草稿</summary><p class="whitespace-pre-wrap">{{ draft.coverLetter }}</p></details>
       <template v-if="!saved">
         <h2>核对独立版本</h2>
@@ -123,10 +127,17 @@ function remove(item: ResumeCustomization) {
         <div class="flex flex-wrap items-center gap-4">
           <router-link :to="{ name: 'workspace', query: { resumeId: saved.id } }">编辑定制版 →</router-link>
           <button v-if="!linked.length" class="primary" :disabled="busy" @click="track(draft)">加入待投递</button>
-          <router-link v-else to="/tracking">查看投递记录（{{ linked.length }}）</router-link>
+
         </div>
         <p class="mt-3 text-slate-500">仅在本地记录。实际投递后，请在投递管理中更新状态。</p>
       </template>
+      <section v-if="linked.length">
+        <h2>查看投递记录（{{ linked.length }}）</h2>
+        <router-link v-for="row in linked" :key="row.id" :to="{ name: 'tracking', query: { applicationId: row.id } }" class="flex justify-between gap-3 border-b py-3">
+          <span>{{ row.company }} · {{ row.position }}<small class="block text-slate-500">{{ row.submittedResume?.title || store.resumes.find(resume => resume.id === row.resumeId)?.title || '未关联简历' }}</small></span>
+          <span class="shrink-0">{{ kanbanStatusConfig[row.currentStatus]?.title }} →</span>
+        </router-link>
+      </section>
     </template>
     <template v-else>
       <form v-if="store.resumes.length" @submit.prevent="submitGenerate">
