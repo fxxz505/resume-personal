@@ -106,6 +106,38 @@ try {
   for (let i = 0; i < 18; i++) {
     assert.ok(long.some(({ text }) => text.includes(`Project_${i}_Start`) && text.includes(`Project_${i}_End`)), `split or missing project ${i}`)
   }
+  const prior = (await library())[0]
+  const target = structuredClone(prior.content)
+  target.basicInfo.email = 'previous@example.org'
+  target.education[0].school = '另一所学校'
+  target.certifications = ['示例证书']
+  await page.evaluate(({ prior, target }) => {
+    localStorage.resumepro_resume_versions = JSON.stringify([{
+      id: 'initial', resumeId: prior.id, versionLabel: '初版', createdAt: prior.updatedAt,
+      content: target, overallScore: 0,
+    }])
+  }, { prior, target })
+  await page.goto(new URL('/versions', page.url()).href)
+  await click('对比与恢复')
+  const comparison = page.getByRole('region', { name: '版本差异' })
+  await comparison.getByText('previous@example.org').waitFor()
+  await comparison.getByText('另一所学校').waitFor()
+  await comparison.getByText('示例证书').waitFor()
+  assert.equal(await comparison.locator('article').count(), 3)
+  await page.evaluate(resume => {
+    localStorage.resumepro_workspace_drafts = JSON.stringify({ [resume.id]: { content: resume.content, savedAt: resume.updatedAt } })
+  }, prior)
+  await click('保存当前快照并恢复')
+  await page.getByText(/工作台还有未保存的草稿/).waitFor()
+  assert.deepEqual((await library())[0].content, prior.content)
+  await page.evaluate(() => localStorage.removeItem('resumepro_workspace_drafts'))
+  await click('保存当前快照并恢复')
+  await comparison.waitFor({ state: 'hidden' })
+  assert.deepEqual((await library())[0].content, target)
+  await page.getByRole('button', { name: '对比与恢复' }).first().click()
+  await click('保存当前快照并恢复')
+  await comparison.waitFor({ state: 'hidden' })
+  assert.deepEqual((await library())[0].content, prior.content)
   await page.goto(new URL('/data', page.url()).href)
   const upload = data => page.locator('input[type=file]').setInputFiles({
     name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),

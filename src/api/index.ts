@@ -1672,35 +1672,39 @@ export const templateApi = {
 
 // ========== 简历版本管理 API ==========
 
+function saveWithSnapshot(base: Resume, before: ResumeContent, after: ResumeContent, label: string, note: string, score = base.overallScore) {
+  const resumes = getItem<Resume[]>(STORAGE_KEYS.resumes, [])
+  const index = resumes.findIndex(item => String(item.id) === base.id)
+  const stored = resumes[index]
+  if (!stored || JSON.stringify(mapResume(stored).content) !== JSON.stringify(base.content)) {
+    throw new Error('本地简历已变化，请先复制修改内容，刷新后重新核对。')
+  }
+  const createdAt = new Date().toISOString()
+  const version: ResumeVersion = {
+    id: genId(), resumeId: base.id, content: before, createdAt, note,
+    overallScore: base.overallScore || 0,
+    versionLabel: `${label} ${new Date(createdAt).toLocaleString('zh-CN')}`,
+  }
+  const updated = mapResume({ ...stored, content: after, overallScore: score, updatedAt: createdAt })
+  resumes[index] = updated
+  const key = STORAGE_KEYS.resumeVersions
+  const previous = localStorage.getItem(key)
+  const versions = JSON.parse(previous ?? '[]')
+  setItem(key, [...versions, version])
+  try {
+    setItem(STORAGE_KEYS.resumes, resumes)
+  } catch (error) {
+    if (previous === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, previous)
+    throw error
+  }
+  return { updated, version }
+}
+
 export const versionApi = {
   /** Save the reviewed draft and its exact pre-edit snapshot without first publishing the draft. */
   applyFieldEdit(base: Resume, before: ResumeContent, after: ResumeContent, note: string) {
-    const resumes = getItem<Resume[]>(STORAGE_KEYS.resumes, [])
-    const index = resumes.findIndex(item => String(item.id) === base.id)
-    const stored = resumes[index]
-    if (!stored || JSON.stringify(mapResume(stored).content) !== JSON.stringify(base.content)) {
-      throw new Error('本地简历已变化，请先复制修改内容，刷新后重新核对。')
-    }
-    const createdAt = new Date().toISOString()
-    const version: ResumeVersion = {
-      id: genId(), resumeId: base.id, content: before, createdAt, note,
-      overallScore: base.overallScore || 0,
-      versionLabel: `单项 AI 优化前 ${new Date(createdAt).toLocaleString('zh-CN')}`,
-    }
-    const updated = mapResume({ ...stored, content: after, updatedAt: createdAt })
-    resumes[index] = updated
-    const key = STORAGE_KEYS.resumeVersions
-    const previous = localStorage.getItem(key)
-    const versions = JSON.parse(previous ?? '[]')
-    setItem(key, [...versions, version])
-    try {
-      setItem(STORAGE_KEYS.resumes, resumes)
-    } catch (error) {
-      if (previous === null) localStorage.removeItem(key)
-      else localStorage.setItem(key, previous)
-      throw error
-    }
-    return { updated, version }
+    return saveWithSnapshot(base, before, after, '单项 AI 优化前', note)
   },
 
   /** 获取简历的所有版本 */
@@ -1734,19 +1738,14 @@ export const versionApi = {
   },
 
   /** 回滚到指定版本 */
-  async rollback(resumeId: string, versionId: string): Promise<ApiResponse<Resume>> {
-    await delay()
-    const all = getItem<any[]>(STORAGE_KEYS.resumeVersions, [])
-    const version = all.find((v) => String(v.id) === String(versionId))
-    if (!version) throw new ApiError(ErrorCodes.NOT_FOUND, '版本不存在', 404)
-    const resumes = getItem<any[]>(STORAGE_KEYS.resumes, [])
-    const idx = resumes.findIndex((r) => String(r.id) === String(resumeId))
-    if (idx === -1) throw new ApiError(ErrorCodes.NOT_FOUND, '简历不存在', 404)
-    resumes[idx].content = JSON.parse(JSON.stringify(version.content))
-    resumes[idx].overallScore = version.overallScore
-    resumes[idx].updatedAt = new Date().toISOString()
-    setItem(STORAGE_KEYS.resumes, resumes)
-    return { code: 0, message: 'success', data: mapResume(resumes[idx]), timestamp: Date.now() }
+  async rollback(base: Resume, versionId: string): Promise<ApiResponse<Resume>> {
+    const all = getItem<ResumeVersion[]>(STORAGE_KEYS.resumeVersions, [])
+    const version = all.find(v => String(v.id) === versionId && String(v.resumeId) === base.id)
+    if (!version) throw new Error('未找到这份简历的对应版本，请刷新后重试。')
+    const drafts = getItem<Record<string, unknown>>(STORAGE_KEYS.workspaceDrafts, {})
+    if (drafts[base.id]) throw new Error('工作台还有未保存的草稿，请先保存或放弃草稿。')
+    const { updated } = saveWithSnapshot(base, base.content, version.content, '恢复前', `恢复到「${version.versionLabel}」前的简历`, version.overallScore)
+    return { code: 0, message: 'success', data: updated, timestamp: Date.now() }
   },
 
   /** 删除版本 */

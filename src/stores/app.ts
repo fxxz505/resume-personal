@@ -618,15 +618,18 @@ export const useAppStore = defineStore('app', () => {
   }
 
   // --- 简历版本管理 ---
+  let versionRequest = 0
   async function fetchVersions(resumeId: string) {
+    const request = ++versionRequest
+    resumeVersions.value = []
     loading.value.versions = true
     try {
       const res = await api.versions.list(resumeId)
-      resumeVersions.value = res.data
+      if (request === versionRequest) resumeVersions.value = res.data
     } catch (e) {
       toast.error('加载版本失败')
     } finally {
-      loading.value.versions = false
+      if (request === versionRequest) loading.value.versions = false
     }
   }
 
@@ -645,14 +648,17 @@ export const useAppStore = defineStore('app', () => {
   async function rollbackVersion(resumeId: string, versionId: string) {
     loading.value.submitting = true
     try {
-      const res = await api.versions.rollback(resumeId, versionId)
+      const base = resumes.value.find(r => r.id === resumeId)
+      if (!base) throw new Error('简历不存在')
+      const res = await api.versions.rollback(base, versionId)
       const idx = resumes.value.findIndex((r) => r.id === resumeId)
       if (idx !== -1) resumes.value[idx] = res.data
       if (currentResume.value?.id === resumeId) currentResume.value = res.data
-      toast.success('已回滚到历史版本')
+      await fetchVersions(resumeId)
+      toast.success('已恢复，原内容已保存为新快照')
       return res.data
     } catch (e) {
-      toast.error('回滚失败')
+      toast.error(e instanceof Error && !(e instanceof DOMException) ? e.message : '恢复失败，请检查本地存储空间')
       throw e
     } finally {
       loading.value.submitting = false
