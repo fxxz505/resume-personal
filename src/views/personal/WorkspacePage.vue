@@ -9,7 +9,7 @@ import {
 } from 'lucide-vue-next'
 import type { ResumeTemplate, Suggestion, SuggestionFieldDraft, ResumeContent, ResumeSectionKey } from '@/types'
 import { api, extractTextWithOcr, reparseResumeText } from '@/api'
-import { downloadResumePdf, printPreviewAsPdf } from '@/utils/resumePdf'
+import { printPreviewAsPdf } from '@/utils/resumePdf'
 import { getSuggestionTargetLabel, normalizeSuggestionSection } from '@/utils/suggestionTarget'
 import { groupTechnicalSkills } from '@/utils/skillGroups'
 import { buildWordDiff, findUnverifiedResumeClaims } from '@/utils/aiReview'
@@ -119,21 +119,30 @@ const editContent = ref<any>(defaultContent())
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
 const savedContentSnapshot = ref('')
 const recoveredDraft = ref(false)
+const draftState = ref<'pending' | 'stored' | 'error'>('pending')
+const draftTime = ref('')
+const draftStatus = computed(() => {
+  if (!hasUnsavedChanges.value) return '已保存'
+  if (draftState.value === 'error') return '暂存失败，请保存'
+  if (draftState.value === 'stored') return `草稿已暂存 ${draftTime.value}`
+  return '尚未保存'
+})
 const history = ref<any[]>([])
 const historyIndex = ref(-1)
 let draftTimer: ReturnType<typeof setTimeout> | null = null
 let historyTimer: ReturnType<typeof setTimeout> | null = null
 let applyingHistory = false
 const hasUnsavedChanges = computed(() => Boolean(selectedResumeId.value) && JSON.stringify(editContent.value) !== savedContentSnapshot.value)
-const canUndoEdit = computed(() => historyIndex.value > 0)
-const canRedoEdit = computed(() => historyIndex.value >= 0 && historyIndex.value < history.value.length - 1)
+const pendingEdit = computed(() => historyIndex.value >= 0 && JSON.stringify(editContent.value) !== JSON.stringify(history.value[historyIndex.value]))
+const canUndoEdit = computed(() => historyIndex.value > 0 || pendingEdit.value)
+const canRedoEdit = computed(() => !pendingEdit.value && historyIndex.value >= 0 && historyIndex.value < history.value.length - 1)
 
 /** 合并简历内容与默认结构，确保所有字段存在 */
 function mergeContent(content: any): any {
   const base = defaultContent()
   if (!content || typeof content !== 'object') return base
   return {
-    basicInfo: { ...base.basicInfo, ...(content.basicInfo || {}) },
+    basicInfo: { ...base.basicInfo, ...(content.basicInfo || {}), links: Array.isArray(content.basicInfo?.links) ? content.basicInfo.links : [] },
     education: Array.isArray(content.education) ? content.education.map((item: any) => ({ ...item, startDate: normalizeMonth(item.startDate), endDate: normalizeMonth(item.endDate) })) : base.education,
     experience: Array.isArray(content.experience) ? content.experience.map((item: any) => ({ ...item, startDate: normalizeMonth(item.startDate), endDate: normalizeMonth(item.endDate) })) : base.experience,
     projects: Array.isArray(content.projects) ? content.projects : base.projects,
@@ -181,14 +190,18 @@ function workspaceDrafts() {
 }
 
 function resetEditHistory(content: any) {
+  if (draftTimer) clearTimeout(draftTimer)
+  if (historyTimer) clearTimeout(historyTimer)
   history.value = [cloneContent(content)]
   historyIndex.value = 0
 }
 
 function loadResumeEditor(resume: any) {
-  const persisted = mergeContent(resume.content)
+  const persisted = mergeContent(cloneContent(resume.content || {}))
   const draft = workspaceDrafts()[resume.id]
   const draftContent = draft?.content ? mergeContent(draft.content) : null
+  draftTime.value = draft?.savedAt ? formatTime(draft.savedAt) : ''
+  draftState.value = draft ? 'stored' : 'pending'
   recoveredDraft.value = Boolean(draftContent && JSON.stringify(draftContent) !== JSON.stringify(persisted))
   applyingHistory = true
   editContent.value = draftContent || persisted
@@ -198,7 +211,7 @@ function loadResumeEditor(resume: any) {
 }
 
 function acceptPersistedResume(resume: any) {
-  const content = mergeContent(resume.content)
+  const content = mergeContent(cloneContent(resume.content || {}))
   applyingHistory = true
   editContent.value = content
   savedContentSnapshot.value = JSON.stringify(content)
@@ -207,16 +220,29 @@ function acceptPersistedResume(resume: any) {
   nextTick(() => { applyingHistory = false })
 }
 
+function formatTime(value: string) {
+  return new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
+
 function persistWorkspaceDraftFor(resumeId: string, content: ResumeContent) {
   if (!resumeId) return
   const drafts = workspaceDrafts()
   drafts[resumeId] = { content: cloneContent(content), savedAt: new Date().toISOString() }
-  setItem(STORAGE_KEYS.workspaceDrafts, drafts)
+  try {
+    setItem(STORAGE_KEYS.workspaceDrafts, drafts)
+    draftTime.value = formatTime(drafts[resumeId].savedAt)
+    draftState.value = 'stored'
+    return true
+  } catch {
+    draftState.value = 'error'
+    return false
+  }
 }
 
 function persistWorkspaceDraft() {
-  if (!selectedResumeId.value || !hasUnsavedChanges.value) return
-  persistWorkspaceDraftFor(selectedResumeId.value, editContent.value)
+  if (!selectedResumeId.value) return
+  if (!hasUnsavedChanges.value) return
+  return persistWorkspaceDraftFor(selectedResumeId.value, editContent.value)
 }
 
 function clearWorkspaceDraft(resumeId = selectedResumeId.value) {
@@ -231,7 +257,7 @@ function clearWorkspaceDraft(resumeId = selectedResumeId.value) {
 
 function discardRecoveredDraft() {
   const resume = selectedResume.value
-  if (!resume) return
+  if (!resume || !window.confirm('放弃当前草稿并恢复到上次保存的内容？')) return
   clearWorkspaceDraft(resume.id)
   loadResumeEditor({ ...resume, content: resume.content })
 }
@@ -240,12 +266,23 @@ function applyHistorySnapshot(index: number) {
   const snapshot = history.value[index]
   if (!snapshot) return
   applyingHistory = true
+  if (historyTimer) clearTimeout(historyTimer)
+  if (draftTimer) clearTimeout(draftTimer)
   historyIndex.value = index
   editContent.value = cloneContent(snapshot)
+  if (hasUnsavedChanges.value) persistWorkspaceDraft()
+  else clearWorkspaceDraft()
   nextTick(() => { applyingHistory = false })
 }
 
+function recordEdit() {
+  if (!pendingEdit.value) return
+  history.value = [...history.value.slice(0, historyIndex.value + 1), cloneContent(editContent.value)].slice(-50)
+  historyIndex.value = history.value.length - 1
+}
+
 function undoEdit() {
+  recordEdit()
   if (canUndoEdit.value) applyHistorySnapshot(historyIndex.value - 1)
 }
 
@@ -256,14 +293,11 @@ function redoEdit() {
 watch(editContent, () => {
   if (applyingHistory || !selectedResumeId.value) return
   if (draftTimer) clearTimeout(draftTimer)
-  draftTimer = setTimeout(persistWorkspaceDraft, 600)
+  draftState.value = 'pending'
+  if (hasUnsavedChanges.value) draftTimer = setTimeout(persistWorkspaceDraft, 600)
+  else clearWorkspaceDraft()
   if (historyTimer) clearTimeout(historyTimer)
-  historyTimer = setTimeout(() => {
-    const snapshot = cloneContent(editContent.value)
-    if (JSON.stringify(history.value[historyIndex.value]) === JSON.stringify(snapshot)) return
-    history.value = [...history.value.slice(0, historyIndex.value + 1), snapshot].slice(-50)
-    historyIndex.value = history.value.length - 1
-  }, 350)
+  historyTimer = setTimeout(recordEdit, 350)
 }, { deep: true })
 
 // 监听 resumes 加载完成后，自动选中第一份简历
@@ -284,8 +318,19 @@ watch(() => route.query.resumeId, (resumeId) => {
 })
 
 // 切换简历时更新编辑内容
+let revertingSelection = false
 watch(selectedResumeId, (newId, oldId) => {
-  if (oldId && hasUnsavedChanges.value) persistWorkspaceDraftFor(oldId, editContent.value)
+  if (revertingSelection) {
+    revertingSelection = false
+    return
+  }
+  if (oldId && hasUnsavedChanges.value && !persistWorkspaceDraftFor(oldId, editContent.value)) {
+    revertingSelection = true
+    selectedResumeId.value = oldId
+    toast.error('草稿暂存失败，请先保存当前简历')
+    return
+  }
+  fieldOptimizationDraft.value = null
   const resume = store.resumes.find(r => r.id === newId)
   if (resume) {
     loadResumeEditor(resume)
@@ -300,22 +345,48 @@ function protectUnsavedChanges(event: BeforeUnloadEvent) {
   event.returnValue = ''
 }
 
+function saveShortcut(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's' || event.isComposing || !selectedResumeId.value) return
+  event.preventDefault()
+  if (!store.loading.submitting && !document.querySelector('[role=dialog]')) void saveResume()
+}
+window.addEventListener('keydown', saveShortcut)
 window.addEventListener('beforeunload', protectUnsavedChanges)
 onBeforeRouteLeave(() => {
   if (!hasUnsavedChanges.value) return true
-  persistWorkspaceDraft()
+  if (!persistWorkspaceDraft()) return window.confirm('草稿暂存失败，离开将丢失修改。仍要离开吗？')
   return window.confirm('当前简历还有未保存修改，草稿已暂存在本地。仍要离开工作台吗？')
 })
 onBeforeUnmount(() => {
   if (draftTimer) clearTimeout(draftTimer)
   if (historyTimer) clearTimeout(historyTimer)
   persistWorkspaceDraft()
+  window.removeEventListener('keydown', saveShortcut)
   window.removeEventListener('beforeunload', protectUnsavedChanges)
 })
 
 const aiPanelOpen = ref(false)
 const editorScroll = ref<HTMLElement | null>(null)
 watch(activeTab, () => editorScroll.value?.scrollTo(0, 0))
+const editorSections = ['基本信息', '工作经历', '教育背景', '项目经历', '技能与证书']
+function jumpToSection(index: number) {
+  const heading = document.getElementById(`editor-section-${index}`)
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start' })
+}
+function cleanList(fields: Record<string, string[]>, key: string) {
+  const lines = fields[key]
+  const cleaned = lines.map(line => line.trim()).filter(Boolean)
+  if (lines.length !== cleaned.length || lines.some((line, index) => line !== cleaned[index])) fields[key] = cleaned
+}
+function cleanEditorLists() {
+  cleanList(editContent.value.basicInfo, 'links')
+  for (const { key } of extraFields) cleanList(editContent.value, key)
+}
+const extraFields = [
+  { key: 'certifications', label: '证书', example: '例如：软件设计师（中级）' },
+  { key: 'languages', label: '语言能力', example: '例如：英语 · 可作为工作语言' },
+] as const
 const moreTools = ref(false)
 const creating = ref(false)
 async function startBlank() {
@@ -444,6 +515,7 @@ async function runAssistantAction(
   action: 'rewrite' | 'compress' | 'expand' = assistantAction.value,
   instruction = '',
 ) {
+  const sourceId = selectedResumeId.value
   const before = target.getValue().trim()
   if (!before) return toast.error(`请先填写${target.label}，再使用 AI 优化。`)
   const labels = { rewrite: '优化表达', compress: '精简内容', expand: '补全信息' }
@@ -456,6 +528,10 @@ async function runAssistantAction(
       : action === 'compress'
         ? await store.compressSection(target.section, source, instruction)
         : await store.rewriteSection(target.section, source, instruction)
+    if (sourceId !== selectedResumeId.value || findEditableAiTarget(target.key)?.getValue().trim() !== before) {
+      toast.error('简历或原文已变更，请重新生成建议')
+      return
+    }
     const formattedAfter = formatAiDraft(target, after)
     const normalize = (value: string) => value.replace(/[\s\-•·，。；;、]/g, '')
     if (normalize(formattedAfter) === normalize(before)) {
@@ -485,13 +561,14 @@ async function rerunFieldOptimization() {
 async function confirmFieldOptimization() {
   const draft = fieldOptimizationDraft.value
   if (!draft || !selectedResumeId.value || !draft.after.trim()) return
+  if (findEditableAiTarget(draft.target.key)?.getValue().trim() !== draft.before) return toast.error('原文已变更，请重新生成建议')
   if (fieldClaimRisks.value.length && !fieldClaimsConfirmed.value) return toast.error('请先核对 AI 新增的数字、技术或资质。')
   fieldApplying.value = true
   try {
-    await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
     await store.createVersion(selectedResumeId.value, `单项 AI 优化前 ${new Date().toLocaleString('zh-CN')}`, draft.target.label)
     draft.target.setValue(draft.after.trim())
-    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
     acceptPersistedResume(updated)
     store.setCurrentResume(updated)
     fieldOptimizationDraft.value = null
@@ -803,8 +880,6 @@ async function confirmImportDraft() {
     // Legacy direct import path: store.uploadResume(file). Review confirmation now persists via createResume.
     const resume = await store.createResume({ title: importDraft.value.file.name.replace(/\.(pdf|docx)$/i, ''), content: importDraft.value.content, source: 'upload' })
     selectedResumeId.value = resume.id
-    acceptPersistedResume(resume)
-    store.setCurrentResume(resume)
     activeTab.value = 'edit'
     importDraft.value = null
     toast.success('简历已确认导入，可继续补充和编辑内容')
@@ -841,19 +916,25 @@ async function reparseImportDraft(mode: 'local' | 'ai' | 'ocr') {
 async function saveResume() {
   if (!selectedResumeId.value) return
   try {
-    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    cleanEditorLists()
+    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
     acceptPersistedResume(updated)
-    toast.success('保存成功')
+    store.setCurrentResume(updated)
   } catch (e: any) {
     toast.error(e?.message || '保存失败')
   }
 }
 
+const printing = ref(false)
 async function printResume() {
-  if (!selectedResumeId.value) return
+  if (!selectedResumeId.value || printing.value) return
+  if (!editContent.value.basicInfo.name?.trim()) return toast.error('请先填写姓名，再导出简历')
+  cleanEditorLists()
+  printing.value = true
   try {
-    const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
+    const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
     acceptPersistedResume(resume)
+    store.setCurrentResume(resume)
     activeTab.value = 'preview'
     await nextTick()
     if (!resumePreview.value) throw new Error('预览尚未准备完成')
@@ -861,23 +942,16 @@ async function printResume() {
     toast.success('已打开系统打印窗口，请选择“另存为 PDF”')
   } catch (e: any) {
     toast.error(e?.message || '导出失败')
+  } finally {
+    printing.value = false
   }
-}
-
-async function downloadPdf() {
-  if (!selectedResumeId.value || !resumePreview.value || !selectedResume.value) return
-  const resume = await store.updateResume(selectedResumeId.value, { content: editContent.value })
-  acceptPersistedResume(resume)
-  activeTab.value = 'preview'
-  await nextTick()
-  await downloadResumePdf(resumePreview.value, resume)
 }
 
 async function changeTemplate(templateId: string) {
   if (!selectedResumeId.value || !selectedResume.value) return
-  const resume = await store.applyTemplate(selectedResumeId.value, templateId)
-  acceptPersistedResume(resume)
-  store.setCurrentResume(resume)
+  const id = selectedResumeId.value
+  const resume = await store.applyTemplate(id, templateId)
+  if (selectedResumeId.value === id) store.setCurrentResume(resume)
 }
 
 /** AI 分析建议列表（来自真实 API） */
@@ -935,18 +1009,15 @@ const stats = computed(() => [
         </div>
       </div>
       <div class="flex items-center gap-2">
-        <span v-if="hasUnsavedChanges" class="text-[10px] font-medium text-amber-700">尚未保存</span>
+        <span role="status" class="text-xs" :class="!hasUnsavedChanges ? 'text-gray-500' : draftState === 'error' ? 'text-red-700' : 'text-amber-700'">{{ draftStatus }}</span>
         <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canUndoEdit" aria-label="撤销编辑" @click="undoEdit"><Undo2 class="h-3.5 w-3.5" /></button>
         <button class="rounded-md border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-50 disabled:opacity-30" :disabled="!canRedoEdit" aria-label="重做编辑" @click="redoEdit"><Redo2 class="h-3.5 w-3.5" /></button>
-        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="store.loading.submitting || !selectedResumeId" @click="saveResume">
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="store.loading.submitting || !selectedResumeId" title="保存 (Ctrl / ⌘ + S)" aria-keyshortcuts="Control+s Meta+s" @click="saveResume">
           <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
           <Save v-else class="h-3 w-3" /> 保存
         </button>
-        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId" title="打印 / 导出 PDF" @click="printResume">
-          <Download class="h-3 w-3" /> 打印
-        </button>
-        <button class="flex items-center gap-1 rounded-md border border-personal-200 px-3 py-1 text-xs text-personal-700 hover:bg-personal-50 disabled:opacity-50" :disabled="!selectedResumeId" @click="downloadPdf">
-          <Download class="h-3 w-3" /> 下载 PDF
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId || printing" title="保存简历并打开系统打印窗口，选择另存为 PDF" @click="printResume">
+          <Download class="h-3 w-3" /> 打印 / 导出 PDF
         </button>
         <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="aiPanelOpen = !aiPanelOpen">
           <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
@@ -985,6 +1056,9 @@ const stats = computed(() => [
         </div>
         <!-- 编辑模式 -->
         <div v-else-if="activeTab === 'edit'" class="editor mx-auto max-w-3xl p-6">
+          <nav class="section-links" aria-label="简历编辑分区">
+            <button v-for="(label, index) in editorSections" :key="label" :aria-controls="`editor-section-${index}`" @click="jumpToSection(index)">{{ label }}</button>
+          </nav>
           <div v-if="recoveredDraft" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
           <details class="mb-5 rounded-lg border border-gray-200 bg-white p-4"><summary class="cursor-pointer text-sm font-medium">调整简历区块顺序</summary>
             <div class="flex items-center justify-between gap-3"><div><h3 class="text-sm font-semibold text-gray-800">简历区块顺序</h3><p class="mt-1 text-xs text-gray-500">调整后会同步预览和 PDF 导出；点击保存后长期保留。</p></div><button class="inline-flex shrink-0 items-center gap-1 rounded-md border border-personal-200 bg-white px-2 py-1.5 text-xs text-personal-700 hover:bg-personal-50" @click="restoreDefaultSectionOrder"><RotateCcw class="h-3.5 w-3.5" /> 恢复默认</button></div>
@@ -996,7 +1070,7 @@ const stats = computed(() => [
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
               <FileText class="h-4 w-4 text-personal-600" />
-              <h3 class="text-sm font-bold text-gray-800">基本信息</h3>
+              <h3 id="editor-section-0" tabindex="-1" class="text-sm font-bold text-gray-800">基本信息</h3>
             </div>
             <div class="basic-fields grid grid-cols-2 gap-4">
               <div>
@@ -1016,6 +1090,13 @@ const stats = computed(() => [
                 <input id="basic-location" placeholder="如：上海" v-model="editContent.basicInfo.location" class="w-full border-b border-gray-100 py-1 text-sm focus:border-personal-500 focus:outline-none" />
               </div>
               <div class="col-span-2">
+                <label for="basic-links" class="text-xs text-gray-600">个人网站或作品集 · 每行一个链接</label>
+                <textarea id="basic-links" rows="1" class="w-full" placeholder="https://github.com/…"
+                  :value="editContent.basicInfo.links.join('\n')"
+                  @input="editContent.basicInfo.links = ($event.target as HTMLTextAreaElement).value.split('\n')"
+                  @blur="cleanList(editContent.basicInfo, 'links')" />
+              </div>
+              <div class="col-span-2">
                 <div class="flex items-center justify-between">
                   <label for="basic-summary" class="text-xs text-gray-600">个人简介</label>
                   <button class="inline-flex items-center gap-1 text-[10px] font-medium text-personal-700 hover:underline disabled:opacity-50" :disabled="fieldOptimizing || !editContent.basicInfo.summary.trim()" @click="openFieldOptimization(findEditableAiTarget('basicInfo.summary')!)"><Wand2 class="h-3 w-3" /> 单独 AI 优化</button>
@@ -1030,7 +1111,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">工作经历</h3>
+                <h3 id="editor-section-1" tabindex="-1" class="text-sm font-bold text-gray-800">工作经历</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addExperience">
                 <Plus class="h-3 w-3" /> 添加
@@ -1077,7 +1158,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">教育背景</h3>
+                <h3 id="editor-section-2" tabindex="-1" class="text-sm font-bold text-gray-800">教育背景</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addEducation">
                 <Plus class="h-3 w-3" /> 添加
@@ -1112,7 +1193,7 @@ const stats = computed(() => [
             <div class="mb-2 flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <FileText class="h-4 w-4 text-personal-600" />
-                <h3 class="text-sm font-bold text-gray-800">项目经历</h3>
+                <h3 id="editor-section-3" tabindex="-1" class="text-sm font-bold text-gray-800">项目经历</h3>
               </div>
               <button class="flex items-center gap-1 text-xs text-personal-600 hover:underline" @click="addProject">
                 <Plus class="h-3 w-3" /> 添加
@@ -1146,39 +1227,48 @@ const stats = computed(() => [
           <div class="mb-6">
             <div class="mb-2 flex items-center gap-2">
               <FileText class="h-4 w-4 text-personal-600" />
-              <h3 class="text-sm font-bold text-gray-800">技能</h3>
+              <h3 id="editor-section-4" tabindex="-1" class="text-sm font-bold text-gray-800">技能与证书</h3>
             </div>
-            <div class="rounded-lg border border-gray-200 bg-white p-4">
-              <label class="text-[10px] text-gray-400">technical[]</label>
+            <div>
+              <label class="text-xs font-medium text-gray-700" for="skill-technical">专业技能</label>
               <div class="mt-1 flex flex-wrap gap-1.5">
                 <span v-for="(s, i) in editContent.skills.technical" :key="i" class="flex items-center gap-1 rounded bg-personal-50 px-2 py-0.5 text-xs text-personal-700">
                   {{ s }}
-                  <button class="text-personal-400 hover:text-red-500" @click="removeTechnicalSkill(Number(i))">
+                  <button class="text-personal-400 hover:text-red-500" :aria-label="`移除${s}`" @click="removeTechnicalSkill(Number(i))">
                     <X class="h-2.5 w-2.5" />
                   </button>
                 </span>
               </div>
               <div class="mt-2 flex gap-1.5">
-                <input v-model="newTechnicalSkill" placeholder="输入技术技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addTechnicalSkill" />
+                <input id="skill-technical" v-model="newTechnicalSkill" placeholder="输入技术技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addTechnicalSkill" />
                 <button class="flex items-center gap-1 rounded bg-personal-50 px-2 py-1 text-[10px] text-personal-700 hover:bg-personal-100" @click="addTechnicalSkill">
                   <Plus class="h-2.5 w-2.5" /> 添加
                 </button>
               </div>
-              <label class="mt-3 block text-[10px] text-gray-400">soft[]</label>
+              <label class="mt-3 block text-xs font-medium text-gray-700" for="skill-soft">个人优势</label>
               <div class="mt-1 flex flex-wrap gap-1.5">
                 <span v-for="(s, i) in editContent.skills.soft" :key="i" class="flex items-center gap-1 rounded bg-purple-50 px-2 py-0.5 text-xs text-purple-700">
                   {{ s }}
-                  <button class="text-purple-400 hover:text-red-500" @click="removeSoftSkill(Number(i))">
+                  <button class="text-purple-400 hover:text-red-500" :aria-label="`移除${s}`" @click="removeSoftSkill(Number(i))">
                     <X class="h-2.5 w-2.5" />
                   </button>
                 </span>
               </div>
               <div class="mt-2 flex gap-1.5">
-                <input v-model="newSoftSkill" placeholder="输入软技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addSoftSkill" />
+                <input id="skill-soft" v-model="newSoftSkill" placeholder="输入软技能后回车添加" class="flex-1 border-b border-gray-100 py-1 text-xs focus:border-personal-500 focus:outline-none" @keydown.enter.prevent="addSoftSkill" />
                 <button class="flex items-center gap-1 rounded bg-purple-50 px-2 py-1 text-[10px] text-purple-700 hover:bg-purple-100" @click="addSoftSkill">
                   <Plus class="h-2.5 w-2.5" /> 添加
                 </button>
               </div>
+            </div>
+            <div class="mt-5 grid grid-cols-2 gap-4">
+              <label v-for="field in extraFields" :key="field.key" class="text-xs font-medium text-gray-700">
+                {{ field.label }} <span class="font-normal text-gray-500">每行一项</span>
+                <textarea class="mt-2 w-full rounded-md border border-gray-200 p-2 font-normal" rows="3"
+                  :placeholder="field.example" :value="editContent[field.key].join('\n')"
+                  @input="editContent[field.key] = ($event.target as HTMLTextAreaElement).value.split('\n')"
+                  @blur="cleanList(editContent, field.key)" />
+              </label>
             </div>
           </div>
         </div>

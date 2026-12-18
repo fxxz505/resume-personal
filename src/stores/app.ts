@@ -194,15 +194,15 @@ export const useAppStore = defineStore('app', () => {
     return res.data
   }
 
-  async function updateResume(id: string, data: Partial<Resume>) {
+  async function updateResume(id: string, data: Partial<Resume>, notify = true) {
     try {
       const res = await api.resumes.update(id, data)
       const idx = resumes.value.findIndex((r) => r.id === id)
       if (idx !== -1) resumes.value[idx] = res.data
-      toast.success('简历更新成功')
+      if (notify) toast.success('简历更新成功')
       return res.data
     } catch (e) {
-      toast.error('简历更新失败')
+      if (notify) toast.error('简历更新失败')
       throw e
     }
   }
