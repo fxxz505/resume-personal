@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useFollowUps } from '@/composables/useFollowUps'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
+import { roundsOf } from '@/utils/interviewRounds'
 import type { Application } from '@/types'
 import {
   Calendar, Clock, ChevronLeft, ChevronRight, Plus, X,
@@ -21,11 +22,15 @@ const candidates = computed(() => store.applications.filter(app => ['applied', '
 const currentMonth = ref(new Date())
 
 /** 所有有面试的投递记录 */
-const interviewApps = computed(() => {
-  return store.applications.filter(
-    (a) => a.interviewDate && Number.isFinite(Date.parse(a.interviewDate)),
-  )
-})
+const interviewApps = computed(() => store.applications.flatMap(app =>
+  roundsOf(app).map((item, round) => ({ ...app, ...item, interviewDetails: item.interviewDetails, round }))
+    .filter(item => Number.isFinite(Date.parse(item.interviewDate))),
+))
+type Appointment = typeof interviewApps.value[number]
+function editRound(item: Appointment) {
+  const source = store.applications.find(app => app.id === item.id)
+  if (source) openEditForm(source, item.round)
+}
 
 /** 即将到来的面试（按时间排序） */
 const upcomingInterviews = computed(() => {
@@ -56,7 +61,7 @@ const calendarDays = computed(() => {
   const startWeekday = firstDay.getDay()
   const daysInMonth = lastDay.getDate()
 
-  const days: { date: Date; isCurrentMonth: boolean; interviews: Application[] }[] = []
+  const days: { date: Date; isCurrentMonth: boolean; interviews: Appointment[] }[] = []
 
   // 上月填充
   for (let i = startWeekday - 1; i >= 0; i--) {
@@ -77,7 +82,7 @@ const calendarDays = computed(() => {
   return days
 })
 
-function getInterviewsForDate(date: Date): Application[] {
+function getInterviewsForDate(date: Date): Appointment[] {
   return interviewApps.value.filter((a) => {
     const d = new Date(a.interviewDate!)
     return d.getFullYear() === date.getFullYear() &&
@@ -122,14 +127,18 @@ const editor = ref<HTMLDialogElement>()
 function localDate(dt: Date) {
   return [dt.getFullYear(), String(dt.getMonth() + 1).padStart(2, '0'), String(dt.getDate()).padStart(2, '0')].join('-')
 }
-function openEditForm(app: Application) {
+const roundIndex = ref(0)
+const rounds = computed(() => editingApp.value ? roundsOf(editingApp.value) : [])
+function openEditForm(app: Application, index = Math.max(0, roundsOf(app).length - 1)) {
+  roundIndex.value = index
+  const appointment = roundsOf(app)[index]
   editingApp.value = app
   error.value = ''
-  const dt = app.interviewDate && Number.isFinite(Date.parse(app.interviewDate))
-    ? new Date(app.interviewDate) : new Date(Date.now() + 3600000)
+  const dt = appointment && Number.isFinite(Date.parse(appointment.interviewDate))
+    ? new Date(appointment.interviewDate) : new Date(Date.now() + 3600000)
   // Former versions packed the format, location and notes into one string.
-  const legacy = app.notes?.match(/^\[面试-(onsite|video|phone)\] (.*?)(?: \| ([\s\S]*))?$/)
-  const details = app.interviewDetails
+  const legacy = (index === 0 && appointment ? app.notes : undefined)?.match(/^\[面试-(onsite|video|phone)\] (.*?)(?: \| ([\s\S]*))?$/)
+  const details = appointment?.interviewDetails
   editForm.value = {
     interviewDate: localDate(dt), interviewTime: dt.toTimeString().slice(0, 5),
     interviewType: details?.format ?? (legacy?.[1] as typeof editForm.value.interviewType) ?? 'onsite',
@@ -147,7 +156,10 @@ function closeEditor() {
 watch(() => route.query.applicationId, id => {
   if (!id) return
   const app = candidates.value.find(item => item.id === id)
-  if (app) openEditForm(app)
+  if (app) {
+    const index = Number(route.query.round)
+    openEditForm(app, Number.isInteger(index) && index >= 0 && index <= roundsOf(app).length ? index : undefined)
+  }
   else toast.error('该投递暂时无法安排面试')
 }, { immediate: true })
 async function saveInterview() {
@@ -160,14 +172,14 @@ async function saveInterview() {
   }
   saving.value = true
   try {
-    await store.scheduleInterview(editingApp.value, dt.toISOString(), {
+    await store.scheduleInterview(editingApp.value, roundIndex.value, dt.toISOString(), {
       format: form.interviewType, location: form.location.trim(), notes: form.notes.trim(),
     })
     currentMonth.value = dt
     closeEditor()
     toast.success('面试信息已保存')
   } catch (e) {
-    error.value = e instanceof Error && e.message.startsWith('投递记录已变更') ? e.message : '面试未保存，输入已保留。请检查本地存储空间后重试。'
+    error.value = e instanceof Error && /^(投递记录已变更|该岗位已有)/.test(e.message) ? e.message : '面试未保存，输入已保留。请检查本地存储空间后重试。'
   } finally { saving.value = false }
 }
 
@@ -248,11 +260,11 @@ const interviewTypeLabels: Record<string, string> = {
               <div class="mt-1 space-y-0.5">
                 <button
                   v-for="iv in day.interviews"
-                  :key="iv.id"
+                  :key="`${iv.id}-${iv.round}`"
                   class="block w-full cursor-pointer truncate rounded bg-personal-50 px-0 sm:px-1 py-0.5 text-[9px] text-personal-700 hover:bg-personal-100"
                   :title="`${iv.company} - ${iv.position}`"
-                  :aria-label="`${iv.company} ${iv.position} ${new Date(iv.interviewDate!).toLocaleString('zh-CN')}`"
-                  @click="openEditForm(iv)"
+                  :aria-label="`${iv.company} ${iv.position} 第 ${iv.round + 1} 轮 ${new Date(iv.interviewDate!).toLocaleString('zh-CN')}`"
+                  @click="editRound(iv)"
                 >
                   {{ new Date(iv.interviewDate!).toTimeString().slice(0, 5) }}<span class="hidden sm:inline"> {{ iv.company }}</span>
                 </button>
@@ -271,14 +283,14 @@ const interviewTypeLabels: Record<string, string> = {
           <div class="space-y-2">
             <div
               v-for="app in upcomingInterviews"
-              :key="app.id"
+              :key="`${app.id}-${app.round}`"
               class="cursor-pointer rounded-lg border border-gray-200 bg-white p-2.5 transition hover:border-personal-300"
-              role="button" tabindex="0" @keydown.enter="openEditForm(app)" @keydown.space.prevent="openEditForm(app)" @click="openEditForm(app)"
+              role="button" tabindex="0" @keydown.enter="editRound(app)" @keydown.space.prevent="editRound(app)" @click="editRound(app)"
             >
               <div class="flex items-start justify-between">
                 <div class="flex-1">
                   <p class="text-xs font-semibold text-gray-800">{{ app.company }}</p>
-                  <p class="text-[10px] text-gray-500">{{ app.position }}</p>
+                  <p class="text-[10px] text-gray-500">{{ app.position }} · 第 {{ app.round + 1 }} 轮</p>
                 </div>
                 <span class="rounded bg-personal-50 px-1 py-0.5 text-[9px] font-medium text-personal-700">
                   {{ new Date(app.interviewDate!).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) }}
@@ -302,14 +314,14 @@ const interviewTypeLabels: Record<string, string> = {
           <div class="space-y-2">
             <div
               v-for="app in pastInterviews"
-              :key="app.id"
+              :key="`${app.id}-${app.round}`"
               class="cursor-pointer rounded-lg border border-gray-100 bg-gray-50 p-2.5 opacity-75 transition hover:opacity-100"
-              role="button" tabindex="0" @keydown.enter="openEditForm(app)" @keydown.space.prevent="openEditForm(app)" @click="openEditForm(app)"
+              role="button" tabindex="0" @keydown.enter="editRound(app)" @keydown.space.prevent="editRound(app)" @click="editRound(app)"
             >
               <div class="flex items-start justify-between">
                 <div class="flex-1">
                   <p class="text-xs font-semibold text-gray-600">{{ app.company }}</p>
-                  <p class="text-[10px] text-gray-400">{{ app.position }}</p>
+                  <p class="text-[10px] text-gray-400">{{ app.position }} · 第 {{ app.round + 1 }} 轮</p>
                 </div>
                 <span class="rounded bg-gray-100 px-1 py-0.5 text-[9px] text-gray-500">
                   {{ new Date(app.interviewDate!).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) }}
@@ -329,7 +341,7 @@ const interviewTypeLabels: Record<string, string> = {
       <dialog v-if="showEditForm && editingApp" ref="editor" aria-labelledby="schedule-title" class="m-auto max-h-[90dvh] w-[94vw] max-w-md rounded-xl bg-white p-5 shadow-xl backdrop:bg-black/40" @cancel.prevent="closeEditor">
           <div class="flex items-start justify-between">
             <div>
-              <h2 id="schedule-title" class="text-base font-bold text-gray-800">{{ editingApp.interviewDate ? '编辑面试信息' : '安排面试' }}</h2>
+              <h2 id="schedule-title" class="text-base font-bold text-gray-800">{{ rounds[roundIndex] ? '编辑面试信息' : '安排面试' }}</h2>
               <p class="mt-0.5 text-xs text-gray-500">{{ editingApp.company }} - {{ editingApp.position }}</p>
             </div>
             <button aria-label="关闭面试安排" class="text-gray-400 hover:text-gray-600" @click="closeEditor">
@@ -341,6 +353,13 @@ const interviewTypeLabels: Record<string, string> = {
             <select aria-label="面试岗位" :value="editingApp.id" class="w-full rounded-md border p-2 text-sm" @change="openEditForm(candidates.find(app => app.id === ($event.target as HTMLSelectElement).value)!)">
               <option v-for="app in candidates" :key="app.id" :value="app.id">{{ app.company }} · {{ app.position }}{{ app.interviewDate ? '（已安排）' : '' }}</option>
             </select>
+            <div v-if="rounds.length" class="flex flex-wrap gap-2" role="group" aria-label="面试轮次">
+              <button v-for="(_, index) in rounds" :key="index" :aria-pressed="roundIndex === index"
+                class="rounded-md border px-3 py-2 text-sm aria-pressed:bg-personal-700 aria-pressed:text-white"
+                @click="index !== roundIndex && openEditForm(editingApp, index)">第 {{ index + 1 }} 轮</button>
+              <button class="rounded-md border px-3 py-2 text-sm text-personal-700" :disabled="roundIndex === rounds.length"
+                @click="openEditForm(editingApp, rounds.length)">新增第 {{ rounds.length + 1 }} 轮</button>
+            </div>
             <p v-if="['viewed','applied'].includes(editingApp.currentStatus)" class="text-xs text-gray-500">保存后投递状态将更新为“面试中”。</p>
             <div class="grid grid-cols-2 gap-3">
               <div>

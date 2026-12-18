@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { useFollowUps, type Period } from '@/composables/useFollowUps'
 import { useRouter } from 'vue-router'
+import { roundsOf } from '@/utils/interviewRounds'
 import { resumeWebLink } from '@/utils/resumePdf'
 import { wasSubmitted } from '@/utils/analyticsContext'
 import { useAppStore } from '@/stores/app'
@@ -449,9 +450,11 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
           </section>
 
           <router-link v-if="selectedApp.interviewDate || ['applied', 'viewed', 'interviewing'].includes(selectedApp.currentStatus)" class="mt-3 inline-flex rounded-md border px-3 py-2 text-sm text-personal-700" :to="{ name: 'interview', query: { applicationId: selectedApp.id } }">{{ selectedApp.interviewDate ? '编辑面试安排' : '安排面试' }}</router-link>
-          <div v-if="selectedApp.interviewDate" class="mt-3 flex items-center gap-2 rounded bg-amber-50 p-2 text-xs text-amber-700">
-            <Calendar class="h-3 w-3" /> 面试：{{ new Date(selectedApp.interviewDate).toLocaleString('zh-CN') }}
-          </div>
+          <router-link v-for="(round, index) in roundsOf(selectedApp)" :key="index"
+            :to="{ name: 'interview', query: { applicationId: selectedApp.id, round: index } }"
+            class="mt-2 flex items-center gap-2 rounded bg-personal-50 p-2 text-xs text-personal-700">
+            <Calendar class="h-4 w-4" /> 第 {{ index + 1 }} 轮 · {{ new Date(round.interviewDate).toLocaleString('zh-CN') }}
+          </router-link>
 
           <section class="mt-4 border-t border-gray-100 pt-4" aria-labelledby="reminders-title">
             <div class="mb-2 flex items-center justify-between">

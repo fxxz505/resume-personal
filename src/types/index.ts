@@ -116,6 +116,11 @@ export interface SuggestionFieldDraft {
 export type ApplicationStatus =
   | 'pending' | 'applied' | 'viewed' | 'interviewing' | 'offer' | 'rejected' | 'expired'
 
+export interface InterviewRound {
+  interviewDate: string
+  interviewDetails?: { format: 'onsite' | 'video' | 'phone'; location: string; notes: string }
+}
+
 export interface Application {
   id: string
   company: string
@@ -136,11 +141,8 @@ export interface Application {
   contactName?: string
   contactInfo?: string
   interviewDate?: string
-  interviewDetails?: {
-    format: 'onsite' | 'video' | 'phone'
-    location: string
-    notes: string
-  }
+  interviewDetails?: InterviewRound['interviewDetails']
+  interviewRounds?: InterviewRound[]
   notes?: string
   statusHistory: StatusHistoryItem[]
 }

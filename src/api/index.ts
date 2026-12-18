@@ -1,3 +1,4 @@
+import { roundsOf } from '@/utils/interviewRounds'
 import { validBackupDetails, validResumeContent } from '@/utils/backupReview'
 /**
  * API 服务层（本地存储版）
@@ -85,6 +86,7 @@ function mapApplication(raw: any): Application {
     contactInfo: raw.contactInfo,
     interviewDate: raw.interviewDate,
     interviewDetails: raw.interviewDetails,
+    interviewRounds: raw.interviewRounds,
     notes: raw.notes,
     statusHistory: raw.statusHistory || [],
   }
@@ -1191,17 +1193,25 @@ export const trackingApi = {
     return { code: 0, message: 'success', data: application, timestamp: Date.now() }
   },
 
-  async schedule(app: Application, interviewDate: string, details: NonNullable<Application['interviewDetails']>) {
+  async schedule(app: Application, round: number, interviewDate: string, details: NonNullable<Application['interviewDetails']>) {
     const current = getItem<Application[]>(STORAGE_KEYS.applications, []).find(item => String(item.id) === app.id)
     if (!current || current.currentStatus !== app.currentStatus || current.interviewDate !== app.interviewDate ||
-        JSON.stringify(current.interviewDetails) !== JSON.stringify(app.interviewDetails)) {
+        JSON.stringify(roundsOf(current)) !== JSON.stringify(roundsOf(app))) {
       throw new Error('投递记录已变更，请刷新页面后再安排面试')
     }
     if (!Number.isFinite(Date.parse(interviewDate))) throw new Error('请检查面试时间')
     const advance = ['applied', 'viewed'].includes(current.currentStatus)
     if (!advance && !current.interviewDate && current.currentStatus !== 'interviewing') throw new Error('请先确认投递状态')
+    const rounds = roundsOf(current).slice()
+    if (!Number.isInteger(round) || round < 0 || round > rounds.length) throw new Error('无效的面试轮次')
+    if (rounds.some((item, i) => i !== round && Date.parse(item.interviewDate) === Date.parse(interviewDate))) {
+      throw new Error('该岗位已有相同时间的面试，请核对轮次或时间')
+    }
+    rounds[round] = { interviewDate, interviewDetails: details }
+    // Keep the last added round available to single-appointment readers.
+    const latest = rounds[rounds.length - 1]
     return trackingApi.update(app.id, {
-      interviewDate, interviewDetails: details,
+      interviewRounds: rounds, interviewDate: latest.interviewDate, interviewDetails: latest.interviewDetails,
       ...(advance ? { newStatus: 'interviewing' as const } : {}),
     })
   },

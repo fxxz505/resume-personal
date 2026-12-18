@@ -386,8 +386,8 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function scheduleInterview(app: Application, date: string, details: NonNullable<Application['interviewDetails']>) {
-    const { data } = await api.tracking.schedule(app, date, details)
+  async function scheduleInterview(app: Application, round: number, date: string, details: NonNullable<Application['interviewDetails']>) {
+    const { data } = await api.tracking.schedule(app, round, date, details)
     const index = applications.value.findIndex(item => item.id === data.id)
     if (index !== -1) applications.value[index] = data
     return data
