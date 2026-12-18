@@ -722,14 +722,14 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function importAllData(file: File, includeSecrets = false) {
+  async function importAllData(data: Record<string, unknown>, includeSecrets: boolean, expected: Record<string, string | null>) {
     try {
-      const { data } = await previewImport(file)
-      const res = await api.data.importAll(data, { includeSecrets })
+      const res = await api.data.importAll(data, { includeSecrets, expected })
       toast.success(`已导入 ${res.data.imported} 项数据，页面将刷新`)
-      setTimeout(() => window.location.reload(), 1500)
+      window.location.reload()
     } catch (e) {
-      toast.error('导入失败，请检查备份格式和浏览器剩余空间。')
+      if (e instanceof Error && e.message.startsWith('预览后')) throw e
+      throw new Error('导入失败，请检查备份格式和浏览器剩余空间。')
     }
   }
 

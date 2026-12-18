@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { Database, Download, Upload, Shield, Loader2, AlertTriangle, Puzzle, Copy, RefreshCw } from 'lucide-vue-next'
 import { generateExtensionPairingCode, revokeExtensionPairing } from '@/utils/extensionIntegration'
 import { buildStorageBreakdown } from '@/utils/localDataMaintenance'
 import { removeItem, STORAGE_KEYS } from '@/api/localDb'
 
+import { reviewBackup } from '@/utils/backupReview'
+
 const store = useAppStore()
 const importing = ref(false)
 const importError = ref('')
-const importPreview = ref<{ file: File; records: number; keys: string[]; includesSecrets: boolean } | null>(null)
+const importPreview = shallowRef<{
+  name: string
+  data: Record<string, unknown>
+  rows: ReturnType<typeof reviewBackup>
+  includesSecrets: boolean
+} | null>(null)
+const restoreSecrets = ref(false)
+const changes = computed(() => importPreview.value?.rows.filter(row =>
+  row.changed && (row.key !== 'encryptedModelSecret' || restoreSecrets.value)) ?? [])
+function cancelImport() {
+  importPreview.value = null
+  restoreSecrets.value = false
+  importError.value = ''
+}
 const includeSecrets = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const maskedResumeId = ref('')
@@ -64,25 +79,32 @@ function chooseBackup() {
 async function importBackup(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
-  importPreview.value = null
-  importError.value = ''
+  cancelImport()
+  importing.value = true
   try {
     const result = await store.previewImport(file)
-    importPreview.value = { file, ...result.preview }
+    importPreview.value = {
+      name: file.name, data: result.data, includesSecrets: result.preview.includesSecrets,
+      rows: reviewBackup(result.preview.keys, result.data, STORAGE_KEYS),
+    }
   } catch {
-    importing.value = false
     importError.value = '备份文件不完整或格式不支持，未修改本地数据。'
   } finally {
+    importing.value = false
     if (fileInput.value) fileInput.value.value = ''
   }
 }
 
 async function confirmImport() {
-  if (!importPreview.value) return
+  if (!importPreview.value || importing.value || !changes.value.length) return
   importing.value = true
+  importError.value = ''
   try {
-    await store.importAllData(importPreview.value.file, includeSecrets.value && importPreview.value.includesSecrets)
-    importPreview.value = null
+    const expected = Object.fromEntries(importPreview.value.rows.map(row => [row.key, row.before]))
+    await store.importAllData(importPreview.value.data, restoreSecrets.value, expected)
+    cancelImport()
+  } catch (error) {
+    importError.value = error instanceof Error ? error.message : '导入失败，请重试。'
   } finally { importing.value = false }
 }
 
@@ -107,7 +129,7 @@ function revokePairing() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl p-6 font-mono">
+  <div class="mx-auto max-w-4xl p-6">
     <header class="mb-6">
       <h1 class="flex items-center gap-2 text-lg font-bold text-gray-800"><Database class="h-5 w-5 text-personal-600" /> 数据管理</h1>
       <p class="mt-1 text-xs text-gray-500">离线个人版：数据只保存在当前浏览器，不需要登录或注册。</p>
@@ -129,7 +151,7 @@ function revokePairing() {
     <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <div class="flex items-start gap-3">
         <div class="rounded-lg bg-teal-50 p-2"><Puzzle class="h-5 w-5 text-teal-700" /></div>
-        <div class="flex-1">
+        <div class="min-w-0 flex-1">
           <h2 class="text-sm font-semibold text-gray-800">浏览器插件配对</h2>
           <p class="mt-1 text-xs leading-5 text-gray-500">插件仅在你主动点击后读取当前职位页可见文字。确认保存前不会写入数据；不读取 Cookie、不自动投递。</p>
           <div v-if="extensionPairing" class="mt-3 rounded-md border border-teal-100 bg-teal-50 p-3">
@@ -146,7 +168,7 @@ function revokePairing() {
     <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <div class="flex items-start gap-3">
         <div class="rounded-lg bg-blue-50 p-2"><Download class="h-5 w-5 text-blue-600" /></div>
-        <div class="flex-1">
+        <div class="min-w-0 flex-1">
           <h2 class="text-sm font-semibold text-gray-800">导出本地备份</h2>
           <p class="mt-1 text-xs text-gray-500">导出 JSON 文件。更换浏览器、清除缓存或使用其他设备前，请先备份。</p>
           <label class="mt-3 flex items-center gap-2 text-xs text-gray-600"><input v-model="includeSecrets" type="checkbox" class="rounded border-gray-300 text-personal-700 focus:ring-personal-500" /> 包含已加密的模型密钥</label>
@@ -158,14 +180,35 @@ function revokePairing() {
     <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <div class="flex items-start gap-3">
         <div class="rounded-lg bg-green-50 p-2"><Upload class="h-5 w-5 text-green-600" /></div>
-        <div class="flex-1">
+        <div class="min-w-0 flex-1">
           <h2 class="text-sm font-semibold text-gray-800">导入本地备份</h2>
           <p class="mt-1 text-xs text-gray-500">从之前导出的 JSON 备份恢复数据。导入会覆盖同名数据。</p>
           <button class="mt-3 flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50" :disabled="importing" @click="chooseBackup"><Loader2 v-if="importing" class="h-3 w-3 animate-spin" /><Upload v-else class="h-3 w-3" /> {{ importing ? '导入中...' : '选择备份文件' }}</button>
           <input ref="fileInput" type="file" accept=".json,application/json" class="hidden" @change="importBackup" />
           <p class="mt-2 flex items-start gap-1 text-[10px] text-orange-600"><AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" /> 导入前建议先导出当前数据。</p>
           <p v-if="importError" role="alert" class="mt-2 text-xs text-red-600">{{ importError }}</p>
-          <div v-if="importPreview" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><p class="font-medium">导入预览</p><p class="mt-1">将导入 {{ importPreview.records }} 条记录：{{ importPreview.keys.join('、') || '无可导入数据' }}</p><p v-if="importPreview.includesSecrets" class="mt-1">备份包含加密密钥；仅勾选上方选项时才会恢复。</p><div class="mt-3 flex gap-2"><button class="rounded bg-personal-700 px-3 py-1.5 text-xs text-white hover:bg-personal-800" :disabled="importing" @click="confirmImport">确认覆盖导入</button><button class="rounded border border-gray-300 px-3 py-1.5 text-xs text-gray-700 hover:bg-white" @click="importPreview = null">取消</button></div></div>
+          <div v-if="importPreview" class="mt-4 border-t border-gray-200 pt-4 text-xs text-gray-700">
+            <h3 class="font-semibold text-gray-900">导入预览 · <span class="break-all">{{ importPreview.name }}</span></h3>
+            <label v-if="importPreview.includesSecrets" class="mt-3 flex items-center gap-2">
+              <input v-model="restoreSecrets" :disabled="importing" type="checkbox" /> 同时覆盖本机的加密模型密钥
+            </label>
+            <table v-if="changes.length" class="my-3 w-full text-right">
+              <caption class="pb-2 text-left text-gray-500">仅列出变化的类别。即使数量相同，内容也会整类替换。</caption>
+              <thead><tr><th class="text-left">数据类别</th><th>当前</th><th>恢复后</th></tr></thead>
+              <tbody>
+                <tr v-for="row in changes" :key="row.key" class="border-t border-gray-100">
+                  <th scope="row" class="py-2 text-left font-normal">{{ row.label }}</th>
+                  <td>{{ row.current }}</td>
+                  <td :class="row.incoming < row.current ? 'font-semibold text-red-700' : 'text-gray-900'">{{ row.incoming || '清空' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="my-3">没有需要覆盖的数据。</p>
+            <div class="flex flex-wrap gap-2">
+              <button class="rounded bg-personal-700 px-3 py-1.5 text-white disabled:opacity-50" :disabled="importing || !changes.length" @click="confirmImport">确认覆盖导入</button>
+              <button class="rounded border border-gray-300 px-3 py-1.5" :disabled="importing" @click="cancelImport">取消</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -173,7 +216,7 @@ function revokePairing() {
     <section v-if="store.resumes.length" class="rounded-lg border border-gray-200 bg-white p-4">
       <div class="flex items-start gap-3">
         <div class="rounded-lg bg-purple-50 p-2"><Shield class="h-5 w-5 text-purple-600" /></div>
-        <div class="flex-1">
+        <div class="min-w-0 flex-1">
           <h2 class="text-sm font-semibold text-gray-800">脱敏简历导出</h2>
           <p class="mt-1 text-xs text-gray-500">导出前会遮蔽联系方式，便于分享和审阅。</p>
           <div class="mt-3 flex gap-2">

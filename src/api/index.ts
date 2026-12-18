@@ -1,3 +1,4 @@
+import { validBackupDetails, validResumeContent } from '@/utils/backupReview'
 /**
  * API 服务层（本地存储版）
  * 所有数据操作基于 localStorage，无需后端服务
@@ -1943,11 +1944,12 @@ export const dataApi = {
       if (['currentResumeId', 'schemaVersion', 'workspaceDrafts', 'suggestionUndo', 'encryptedModelSecret'].includes(key)) continue
       if (!Array.isArray(data[key]) || data[key].some((row: unknown) => !row || typeof row !== 'object' || Array.isArray(row))) throw invalid()
     }
+    if (!validBackupDetails(data)) throw invalid()
     const secret = data.encryptedModelSecret
     if (secret && (secret.version !== 1 || ![secret.iv, secret.salt, secret.ciphertext].every(v => typeof v === 'string' && v.length))) throw invalid()
     const snapshots = (data.applications || []).map((app: Application) => app.submittedResume).filter(Boolean)
     for (const resume of [...(data.resumes || []), ...snapshots]) {
-      if (!resume.id || !resume.content?.basicInfo || !Array.isArray(resume.content.projects) || !Array.isArray(resume.content.experience)) throw invalid()
+      if (!resume.id || !validResumeContent(resume.content)) throw invalid()
     }
     for (const app of data.applications || []) {
       if (!app.id || !['pending', 'applied', 'viewed', 'interviewing', 'offer', 'rejected', 'expired'].includes(app.currentStatus)) throw invalid()
@@ -1980,13 +1982,17 @@ export const dataApi = {
   },
 
   /** 导入数据 */
-  async importAll(data: Record<string, any>, options: { includeSecrets?: boolean } = {}): Promise<ApiResponse<{ imported: number }>> {
+  async importAll(data: Record<string, any>, options: { includeSecrets?: boolean; expected?: Record<string, string | null> } = {}): Promise<ApiResponse<{ imported: number }>> {
     await delay(300)
     if (!data || typeof data !== 'object') throw new ApiError(ErrorCodes.PARAM_INVALID, '数据格式错误', 400)
     const preview = await dataApi.previewImport(data)
     const changes = preview.data.keys.filter(key => backupKey(key, options.includeSecrets)).map(key => {
       const storageKey = STORAGE_KEYS[key as keyof typeof STORAGE_KEYS]
-      return { storageKey, before: localStorage.getItem(storageKey), after: JSON.stringify(data[key]) }
+      const before = localStorage.getItem(storageKey)
+      if (options.expected && options.expected[key] !== before) {
+        throw new Error('预览后本地数据已变化，请重新选择备份文件。')
+      }
+      return { storageKey, before, after: JSON.stringify(data[key]) }
     })
     if (!changes.length) throw new Error('未选择可恢复的数据。')
     // Write shrinking entries first; reverse order frees space before rollback restores larger values.

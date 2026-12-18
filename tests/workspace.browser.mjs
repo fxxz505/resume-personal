@@ -6,7 +6,8 @@ const server = await preview({ preview: { host: '127.0.0.1', port: 0, open: fals
 let browser
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 930 }, serviceWorkers: 'block' })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 930 }, serviceWorkers: 'block' })
+  const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('dialog', dialog => dialog.accept())
@@ -92,8 +93,55 @@ try {
   for (let i = 0; i < 18; i++) {
     assert.ok(long.some(({ text }) => text.includes(`Project_${i}_Start`) && text.includes(`Project_${i}_End`)), `split or missing project ${i}`)
   }
+  await page.goto(new URL('/data', page.url()).href)
+  const upload = data => page.locator('input[type=file]').setInputFiles({
+    name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
+  })
+  const original = await library()
+  await upload({ resumes: [], workspaceDrafts: { broken: { content: null } } })
+  await page.getByText(/备份文件不完整/).waitFor()
+  assert.deepEqual(await library(), original)
+  const backup = {
+    resumes: [], favoriteJobs: ['sample-job'],
+    encryptedModelSecret: { version: 1, salt: 'test', iv: 'test', ciphertext: 'test' },
+  }
+  await page.getByLabel('包含已加密的模型密钥').check()
+  await upload(backup)
+  await page.getByRole('cell', { name: '清空' }).waitFor()
+  assert.equal(await page.getByLabel('同时覆盖本机的加密模型密钥').isChecked(), false)
+  const other = await page.context().newPage()
+  await other.goto(page.url())
+  await other.evaluate(() => { localStorage.resumepro_favorite_jobs = '["other-tab"]' })
+  await other.close()
+  await click('确认覆盖导入')
+  await page.getByText(/预览后本地数据已变化/).waitFor()
+  assert.deepEqual(await library(), original)
+  await upload(backup)
+  await page.getByRole('cell', { name: '清空' }).waitFor()
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function(key, value) {
+      if (key === 'resumepro_favorite_jobs') {
+        Storage.prototype.setItem = write
+        if (localStorage.resumepro_resumes !== '[]') throw Error('Expected a partial write')
+        window.partialWrite = true
+        throw new DOMException('Full', 'QuotaExceededError')
+      }
+      write.call(this, key, value)
+    }
+  })
+  await click('确认覆盖导入')
+  await page.getByText(/导入失败，请检查/).waitFor()
+  assert.equal(await page.evaluate(() => window.partialWrite), true)
+  assert.deepEqual(await library(), original)
+  const refreshed = page.waitForEvent('load')
+  await click('确认覆盖导入')
+  await refreshed
+  assert.deepEqual(await library(), [])
+  assert.equal(await page.evaluate(() => localStorage.resumepro_favorite_jobs), '["sample-job"]')
+  assert.equal(await page.evaluate(() => localStorage.getItem('resumepro_encrypted_model_secret')), null)
   assert.deepEqual(errors, [])
-  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF`)
+  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF, backup conflict and rollback`)
 } finally {
   await browser?.close()
   await server.close()
