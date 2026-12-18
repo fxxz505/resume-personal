@@ -363,7 +363,7 @@ function protectUnsavedChanges(event: BeforeUnloadEvent) {
 function saveShortcut(event: KeyboardEvent) {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's' || event.isComposing || !selectedResumeId.value) return
   event.preventDefault()
-  if (!store.loading.submitting && !document.querySelector('[role=dialog]')) void saveResume()
+  if (!store.loading.submitting && !document.querySelector('[role=dialog], dialog[open]')) void saveResume()
 }
 window.addEventListener('keydown', saveShortcut)
 window.addEventListener('beforeunload', protectUnsavedChanges)

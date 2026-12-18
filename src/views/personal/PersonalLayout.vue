@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, computed, nextTick, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  FileText, Files, PanelsTopLeft, Settings, KanbanSquare, BarChart3, Menu, X, Search, Command, Loader2,
+  FileText, Files, PanelsTopLeft, Settings, KanbanSquare, BarChart3, Menu, X, Search, ArrowRight, Loader2,
   Mail, Heart, Calendar, GitBranch, Shield, Database,
   Wand2, FlaskConical, ClipboardList, MessageSquare,
 } from 'lucide-vue-next'
@@ -92,46 +92,70 @@ watch(() => route.fullPath, () => {
 })
 
 // ===== 命令面板（Ctrl+K） =====
-const showCommandPalette = ref(false)
+const palette = ref<HTMLDialogElement>()
 const searchQuery = ref('')
-const searchInput = ref<HTMLInputElement | null>(null)
-
-/** 命令面板可搜索项（复用导航项） */
-const commandItems = computed(() => navItems.map(item => ({
-  label: item.label,
-  path: item.path,
-  icon: item.icon,
+const activeIndex = ref(0)
+const shortcut = navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'
+const synonyms: Record<string, string> = {
+  workspace: '编辑 导入 打印 pdf 预览 编辑器', resumes: '列表 我的简历', demo: '样例 风格 template',
+  versions: '历史 对比 恢复', customization: '岗位 匹配 jd', ats: '筛查 关键词',
+  favorites: '收藏夹 岗位', tracking: '跟进 提醒 看板 申请', interview: '日程 安排 日历',
+  analytics: '统计 报表', Chat: '聊天 助手', model: '模型密钥 api key',
+  data: '备份 还原 导出 数据迁移', 'cover-letter': '自荐信', 'ab-test': '实验',
+}
+const commands = groups.flatMap(group => group.items.map(item => ({
+  ...item, group: group.title,
+  terms: `${item.label} ${item.path} ${synonyms[item.name] ?? ''}`.toLowerCase(),
 })))
-
-/** 根据搜索词过滤命令项 */
 const filteredItems = computed(() => {
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return commandItems.value
-  return commandItems.value.filter(item => item.label.toLowerCase().includes(q))
+  const terms = searchQuery.value.toLowerCase().trim().split(/\s+/)
+  return commands.filter(item => terms.every(term => item.terms.includes(term)))
+})
+watch(searchQuery, () => {
+  activeIndex.value = 0
+  palette.value?.querySelector('[role=listbox]')?.scrollTo(0, 0)
 })
 
-/** 全局键盘事件：Ctrl+K / Cmd+K 打开命令面板 */
 function handleGlobalKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') { menuOpen.value = false; closeCommandPalette() }
-  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+  if (e.isComposing || e.defaultPrevented) return
+  if (e.key === 'Escape') menuOpen.value = false
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
-    openCommandPalette()
+    if (e.repeat) return
+    if (palette.value?.open) closeCommandPalette()
+    else openCommandPalette()
   }
 }
 
-/** 打开命令面板并聚焦输入框 */
 function openCommandPalette() {
-  showCommandPalette.value = true
+  if (menuOpen.value || document.querySelector('[aria-modal=true], dialog[open]')) return
   searchQuery.value = ''
-  nextTick(() => {
-    searchInput.value?.focus()
-  })
+  activeIndex.value = 0
+  palette.value?.showModal()
+  palette.value?.querySelector('[role=listbox]')?.scrollTo(0, 0)
 }
-
-/** 关闭命令面板 */
 function closeCommandPalette() {
-  showCommandPalette.value = false
-  searchQuery.value = ''
+  palette.value?.close()
+}
+function chooseCommand(index: number) {
+  const item = filteredItems.value[index]
+  if (!item) return
+  closeCommandPalette()
+  void router.push(item.path)
+}
+function navigateResults(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    chooseCommand(activeIndex.value)
+    return
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+  e.preventDefault()
+  const count = filteredItems.value.length
+  if (!count) return
+  activeIndex.value = (activeIndex.value + (e.key === 'ArrowDown' ? 1 : -1) + count) % count
+  nextTick(() => palette.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }))
 }
 
 </script>
@@ -155,7 +179,7 @@ function closeCommandPalette() {
       <header class="topline">
         <button class="mobile-menu" :aria-expanded="menuOpen" aria-controls="navigation" aria-label="打开导航" @click="menuOpen=true"><Menu/></button>
         <strong>{{ navItems.find(n => n.name === route.name)?.label || '快速创建简历' }}</strong>
-        <button class="finder" @click="openCommandPalette"><Search :size="16"/>搜索功能<kbd><Command :size="12"/> K</kbd></button>
+        <button class="finder" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" @click="openCommandPalette"><Search :size="16"/>搜索功能<kbd aria-hidden="true">{{ shortcut }}</kbd></button>
       </header>
       <main ref="main" class="flex-1 overflow-auto scrollbar-thin" :data-page="route.name === 'demo' ? 'workspace' : route.name">
         <div v-if="!initialized" class="flex h-96 items-center justify-center">
@@ -165,41 +189,45 @@ function closeCommandPalette() {
       </main>
     </div>
 
-    <!-- 命令面板（Ctrl+K 快速搜索/导航） -->
-    <teleport to="body">
-      <div
-        v-if="showCommandPalette"
-        class="fixed inset-0 z-50 flex items-start justify-center pt-24 bg-black/40"
-        @click.self="closeCommandPalette"
-      >
-        <div class="w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl dark:bg-slate-800">
-          <!-- 搜索输入框 -->
-          <input
-            ref="searchInput"
-            v-model="searchQuery"
-            type="text"
-            placeholder="搜索页面或功能..."
-            class="w-full border-b border-gray-100 bg-transparent px-4 py-3 text-sm outline-none dark:border-slate-700 dark:text-slate-100"
-            @keydown.esc="closeCommandPalette" @keydown.enter="filteredItems.length && router.push(filteredItems[0].path); closeCommandPalette()"
-          />
-          <!-- 导航结果列表 -->
-          <div class="max-h-80 overflow-y-auto">
-            <router-link
-              v-for="item in filteredItems"
-              :key="item.path"
-              :to="item.path"
-              class="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-100 dark:text-slate-200 dark:hover:bg-slate-700"
-              @click="closeCommandPalette"
-            >
-              <component :is="item.icon" class="h-4 w-4 text-gray-400" />
-              <span>{{ item.label }}</span>
-            </router-link>
-            <div v-if="filteredItems.length === 0" class="px-4 py-6 text-center text-xs text-gray-400">
-              没有匹配的页面
-            </div>
+    <dialog ref="palette" class="command-search" aria-label="搜索功能" @click.self="closeCommandPalette">
+      <div>
+        <div class="command-field">
+          <Search :size="19" />
+          <input v-model="searchQuery" autofocus autocomplete="off" role="combobox" aria-label="搜索页面或功能"
+            aria-expanded="true" aria-controls="command-results" aria-autocomplete="list"
+            :aria-activedescendant="filteredItems.length ? `command-${activeIndex}` : undefined"
+            placeholder="搜索功能，如备份、跟进…" @keydown="navigateResults" />
+          <button aria-label="关闭搜索" @click="closeCommandPalette"><X :size="18" /></button>
+        </div>
+        <div id="command-results" role="listbox" aria-label="搜索结果">
+          <div v-for="(item, index) in filteredItems" :id="`command-${index}`" :key="item.path"
+            role="option" :aria-selected="index === activeIndex" @pointermove="activeIndex = index" @click="chooseCommand(index)">
+            <component :is="item.icon" :size="17" />{{ item.label }}
+            <small>{{ item.group }}</small><ArrowRight v-if="index === activeIndex" :size="16" />
           </div>
         </div>
+        <p v-if="!filteredItems.length" role="status">没有匹配的功能，试试“模板”或“备份”</p>
+        <footer>↑ ↓ 选择 · Enter 打开 · Esc 关闭</footer>
       </div>
-    </teleport>
+    </dialog>
   </div>
 </template>
+
+<style scoped>
+.command-search { margin: min(12dvh, 100px) auto 0; width: min(540px, 94vw); padding: 0; border: 0; border-radius: 14px; color: #233b3c; box-shadow: 0 16px 56px #10292730; }
+.command-search::backdrop { background: #10252755; }
+.command-field, [role=option] { display: flex; align-items: center; gap: 12px; }
+.command-field { padding: 8px 10px 8px 18px; border-bottom: 1px solid #e0e9e6; }
+.command-field input { flex: 1; min-width: 0; outline: none; font-size: 16px; }
+.command-field button { padding: 11px; color: #536767; }
+[role=listbox] { max-height: min(420px, 52dvh); overflow-y: auto; padding: 6px; overscroll-behavior: contain; }
+[role=option] { padding: 12px; font-size: 14px; border-radius: 7px; cursor: pointer; }
+[aria-selected=true] { background: #e5f5ef; color: #096959; }
+small { margin-left: auto; color: #536767; }
+p, footer { color: #536767; font-size: 13px; padding: 12px 18px; }
+footer { border-top: 1px solid #e0e9e6; }
+@media (max-width: 600px) {
+  .command-search { margin-top: 3dvh; }
+  footer { display: none; }
+}
+</style>
