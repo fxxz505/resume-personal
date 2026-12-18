@@ -194,6 +194,15 @@ export const useAppStore = defineStore('app', () => {
     return res.data
   }
 
+  function applyFieldEdit(base: Resume, before: ResumeContent, after: ResumeContent, note: string) {
+    const { updated, version } = api.versions.applyFieldEdit(base, before, after, note)
+    const index = resumes.value.findIndex(item => item.id === updated.id)
+    if (index !== -1) resumes.value[index] = updated
+    currentResume.value = updated
+    resumeVersions.value.unshift(version)
+    return updated
+  }
+
   async function updateResume(id: string, data: Partial<Resume>, notify = true) {
     try {
       const res = await api.resumes.update(id, data)
@@ -1219,7 +1228,7 @@ export const useAppStore = defineStore('app', () => {
     // template actions
     fetchTemplates, applyTemplate,
     // version actions
-    fetchVersions, createVersion, rollbackVersion, deleteVersion,
+    fetchVersions, createVersion, rollbackVersion, deleteVersion, applyFieldEdit,
     // ats actions
     runATSCheck, fetchATSResult,
     // data import/export actions

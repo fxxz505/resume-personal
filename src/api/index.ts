@@ -1673,6 +1673,36 @@ export const templateApi = {
 // ========== 简历版本管理 API ==========
 
 export const versionApi = {
+  /** Save the reviewed draft and its exact pre-edit snapshot without first publishing the draft. */
+  applyFieldEdit(base: Resume, before: ResumeContent, after: ResumeContent, note: string) {
+    const resumes = getItem<Resume[]>(STORAGE_KEYS.resumes, [])
+    const index = resumes.findIndex(item => String(item.id) === base.id)
+    const stored = resumes[index]
+    if (!stored || JSON.stringify(mapResume(stored).content) !== JSON.stringify(base.content)) {
+      throw new Error('本地简历已变化，请先复制修改内容，刷新后重新核对。')
+    }
+    const createdAt = new Date().toISOString()
+    const version: ResumeVersion = {
+      id: genId(), resumeId: base.id, content: before, createdAt, note,
+      overallScore: base.overallScore || 0,
+      versionLabel: `单项 AI 优化前 ${new Date(createdAt).toLocaleString('zh-CN')}`,
+    }
+    const updated = mapResume({ ...stored, content: after, updatedAt: createdAt })
+    resumes[index] = updated
+    const key = STORAGE_KEYS.resumeVersions
+    const previous = localStorage.getItem(key)
+    const versions = JSON.parse(previous ?? '[]')
+    setItem(key, [...versions, version])
+    try {
+      setItem(STORAGE_KEYS.resumes, resumes)
+    } catch (error) {
+      if (previous === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, previous)
+      throw error
+    }
+    return { updated, version }
+  },
+
   /** 获取简历的所有版本 */
   async list(resumeId: string): Promise<ApiResponse<ResumeVersion[]>> {
     await delay()

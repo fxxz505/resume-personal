@@ -153,6 +153,68 @@ try {
   assert.deepEqual(await library(), [])
   assert.equal(await page.evaluate(() => localStorage.resumepro_favorite_jobs), '["sample-job"]')
   assert.equal(await page.evaluate(() => localStorage.getItem('resumepro_encrypted_model_secret')), null)
+  // Intercept a same-origin model endpoint; no external service or user key is needed.
+  const ai = await browser.newPage({ serviceWorkers: 'block' })
+  ai.setDefaultTimeout(8000)
+  ai.on('pageerror', error => errors.push(error.message))
+  await ai.goto(new URL('/workspace', page.url()).href)
+  await ai.getByText('新建空白简历').click()
+  const summary = ai.locator('#basic-summary')
+  await summary.fill('负责订单系统开发')
+  await ai.evaluate(() => {
+    localStorage.resumepro_model_config = JSON.stringify({
+      modelName: 'test', apiKey: 'local-fixture', baseUrl: location.origin + '/fixture',
+    })
+  })
+  const generated = '负责订单系统开发，将处理效率提升 20%'
+  await ai.route('**/fixture/chat/completions', route => route.fulfill({
+    json: { choices: [{ message: { content: generated } }] },
+  }))
+  await ai.locator('.basic-fields').getByText('单独 AI 优化').click()
+  const dialog = ai.getByRole('dialog', { name: '确认单项 AI 优化' })
+  const apply = dialog.getByRole('button', { name: '创建快照并应用' })
+  const confirm = dialog.getByRole('checkbox')
+  await confirm.check()
+  const revised = generated.replace('20%', '35%')
+  await dialog.getByLabel('修改后的内容').fill(revised)
+  assert.equal(await confirm.isChecked(), false)
+  assert.equal(await apply.isDisabled(), true)
+  await confirm.check()
+  const snapshot = () => ai.evaluate(() => [localStorage.resumepro_resumes, localStorage.resumepro_resume_versions])
+  const before = await snapshot()
+  await ai.evaluate(() => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function(key, value) {
+      if (key === 'resumepro_resumes') {
+        Storage.prototype.setItem = write
+        throw new DOMException('Full', 'QuotaExceededError')
+      }
+      write.call(this, key, value)
+    }
+  })
+  await apply.click()
+  await ai.getByText(/存储空间不足，原文和建议已保留/).waitFor()
+  assert.deepEqual(await snapshot(), before)
+  assert.equal(await summary.inputValue(), '负责订单系统开发')
+  assert.equal(await dialog.getByLabel('修改后的内容').inputValue(), revised)
+  await apply.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await summary.inputValue(), revised)
+  const [saved, versions] = (await snapshot()).map(value => JSON.parse(value))
+  assert.equal(saved[0].content.basicInfo.summary, revised)
+  assert.equal(versions.length, 1)
+  assert.equal(versions[0].content.basicInfo.summary, '负责订单系统开发')
+  const optimize = ai.locator('.basic-fields').getByText('单独 AI 优化')
+  const delayed = Promise.withResolvers()
+  await ai.route('**/fixture/chat/completions', route => delayed.resolve(route), { times: 1 })
+  await optimize.click()
+  const pending = await delayed.promise
+  await summary.fill('用户在等待期间手动改写了简介')
+  await pending.fulfill({ json: { choices: [{ message: { content: generated } }] } })
+  await ai.getByText(/简历或原文已变更/).waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(await summary.inputValue(), '用户在等待期间手动改写了简介')
+  await ai.close()
   const offline = await browser.newContext()
   const cached = await offline.newPage()
   cached.setDefaultTimeout(12000)
@@ -170,7 +232,7 @@ try {
   assert.equal(await cached.locator('#basic-name').inputValue(), 'Offline')
   await offline.close()
   assert.deepEqual(errors, [])
-  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF, backup conflict and rollback, offline save and reload`)
+  console.log(`Passed: ${ids.length} mobile templates, sample isolation, draft undo, save, PDF, backup conflict and rollback, AI review and retry, offline save and reload`)
 } finally {
   await browser?.close()
   await server.close()

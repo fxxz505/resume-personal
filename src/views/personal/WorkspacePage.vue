@@ -449,13 +449,14 @@ type EditableAiTarget = {
   label: string
   section: string
   getValue: () => string
-  setValue: (value: string) => void
+  setValue: (content: ResumeContent, value: string) => void
 }
 const assistantTargetKey = ref('basicInfo.summary')
-const fieldOptimizationDraft = ref<{ target: EditableAiTarget; before: string; after: string; instruction: string } | null>(null)
+const fieldOptimizationDraft = ref<{ target: EditableAiTarget; action: typeof assistantAction.value; before: string; after: string; instruction: string } | null>(null)
 const fieldOptimizing = ref(false)
 const fieldApplying = ref(false)
 const fieldClaimsConfirmed = ref(false)
+watch(() => fieldOptimizationDraft.value?.after, () => { fieldClaimsConfirmed.value = false }, { flush: 'sync' })
 const fieldOptimizationDiff = computed(() => fieldOptimizationDraft.value
   ? buildWordDiff(fieldOptimizationDraft.value.before, fieldOptimizationDraft.value.after)
   : [])
@@ -467,7 +468,7 @@ const editableAiTargets = computed<EditableAiTarget[]>(() => {
   const targets: EditableAiTarget[] = [{
     key: 'basicInfo.summary', label: '个人简介', section: '个人简介',
     getValue: () => editContent.value.basicInfo.summary || '',
-    setValue: value => { editContent.value.basicInfo.summary = value },
+    setValue: (content, value) => { content.basicInfo.summary = value },
   }]
   editContent.value.experience.forEach((experience: any, experienceIndex: number) => {
     const bullets = Array.isArray(experience.bullets) ? experience.bullets : []
@@ -476,18 +477,18 @@ const editableAiTargets = computed<EditableAiTarget[]>(() => {
       label: `工作经历 ${experienceIndex + 1} / 第 ${bulletIndex + 1} 条`,
       section: '工作经历',
       getValue: () => editContent.value.experience[experienceIndex]?.bullets?.[bulletIndex] || '',
-      setValue: value => { editContent.value.experience[experienceIndex].bullets[bulletIndex] = value },
+      setValue: (content, value) => { content.experience[experienceIndex].bullets[bulletIndex] = value },
     }))
   })
   editContent.value.projects.forEach((_project: any, projectIndex: number) => {
     targets.push({
       key: `projects.${projectIndex}.description`, label: `项目 ${projectIndex + 1} / 项目描述`, section: '项目描述',
       getValue: () => editContent.value.projects[projectIndex]?.description || '',
-      setValue: value => { editContent.value.projects[projectIndex].description = value },
+      setValue: (content, value) => { content.projects[projectIndex].description = value },
     }, {
       key: `projects.${projectIndex}.result`, label: `项目 ${projectIndex + 1} / 项目成果`, section: '项目成果',
       getValue: () => editContent.value.projects[projectIndex]?.result || '',
-      setValue: value => { editContent.value.projects[projectIndex].result = value },
+      setValue: (content, value) => { content.projects[projectIndex].result = value },
     })
   })
   return targets
@@ -542,6 +543,8 @@ async function runAssistantAction(
   action: 'rewrite' | 'compress' | 'expand' = assistantAction.value,
   instruction = '',
 ) {
+  if (fieldOptimizing.value || fieldApplying.value) return
+  const previousDraft = fieldOptimizationDraft.value
   const sourceId = selectedResumeId.value
   const before = target.getValue().trim()
   if (!before) return toast.error(`请先填写${target.label}，再使用 AI 优化。`)
@@ -555,7 +558,8 @@ async function runAssistantAction(
       : action === 'compress'
         ? await store.compressSection(target.section, source, instruction)
         : await store.rewriteSection(target.section, source, instruction)
-    if (sourceId !== selectedResumeId.value || findEditableAiTarget(target.key)?.getValue().trim() !== before) {
+    if (previousDraft !== fieldOptimizationDraft.value) return
+    if (sourceId !== selectedResumeId.value || context !== buildAssistantContext(target) || findEditableAiTarget(target.key)?.getValue().trim() !== before) {
       toast.error('简历或原文已变更，请重新生成建议')
       return
     }
@@ -569,7 +573,7 @@ async function runAssistantAction(
       toast.error('AI 草稿遗漏了较多原有内容，已阻止应用。请重新生成，要求保留全部职责、技术和成果。')
       return
     }
-    fieldOptimizationDraft.value = { target, before, after: formattedAfter, instruction }
+    fieldOptimizationDraft.value = { target, action, before, after: formattedAfter, instruction }
     fieldClaimsConfirmed.value = false
     showAssistantResult(`${target.label}：${labels[action]}`, formattedAfter)
   } catch (e: any) {
@@ -582,26 +586,25 @@ async function runAssistantAction(
 async function rerunFieldOptimization() {
   const draft = fieldOptimizationDraft.value
   if (!draft) return
-  await runAssistantAction(draft.target, assistantAction.value, draft.instruction)
+  await runAssistantAction(draft.target, draft.action, draft.instruction)
 }
 
 async function confirmFieldOptimization() {
   const draft = fieldOptimizationDraft.value
-  if (!draft || !selectedResumeId.value || !draft.after.trim()) return
+  if (!draft || !selectedResume.value || fieldApplying.value || fieldOptimizing.value || !draft.after.trim()) return
   if (findEditableAiTarget(draft.target.key)?.getValue().trim() !== draft.before) return toast.error('原文已变更，请重新生成建议')
   if (fieldClaimRisks.value.length && !fieldClaimsConfirmed.value) return toast.error('请先核对 AI 新增的数字、技术或资质。')
   fieldApplying.value = true
   try {
-    await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
-    await store.createVersion(selectedResumeId.value, `单项 AI 优化前 ${new Date().toLocaleString('zh-CN')}`, draft.target.label)
-    draft.target.setValue(draft.after.trim())
-    const updated = await store.updateResume(selectedResumeId.value, { content: editContent.value }, false)
+    const before = cloneContent(editContent.value)
+    const after = cloneContent(before)
+    draft.target.setValue(after, draft.after.trim())
+    const updated = store.applyFieldEdit(selectedResume.value, before, after, draft.target.label)
     acceptPersistedResume(updated)
-    store.setCurrentResume(updated)
     fieldOptimizationDraft.value = null
     toast.success(`已应用到${draft.target.label}，可在版本管理中回滚。`)
   } catch (e: any) {
-    toast.error(e?.message || '应用 AI 优化失败')
+    toast.error(e?.name === 'QuotaExceededError' ? '存储空间不足，原文和建议已保留，请释放空间后重试。' : e?.message || '应用 AI 优化失败')
   } finally {
     fieldApplying.value = false
   }
@@ -670,6 +673,7 @@ const suggestionDraftText = computed(() => {
   const value = suggestionFieldDraft.value?.value
   return Array.isArray(value) ? value.join('\n') : String(value || '')
 })
+watch(suggestionDraftText, () => { suggestionClaimsConfirmed.value = false }, { flush: 'sync' })
 const suggestionDiff = computed(() => buildWordDiff(suggestionCurrentValue(), suggestionDraftText.value))
 const suggestionClaimRisks = computed(() => findUnverifiedResumeClaims(suggestionCurrentValue(), suggestionDraftText.value))
 
@@ -1574,10 +1578,10 @@ const stats = computed(() => [
         </div>
         <div class="grid gap-4 p-5 md:grid-cols-2">
           <section class="rounded-lg border border-gray-200 bg-gray-50 p-4"><h3 class="text-xs font-semibold text-gray-700">应用前</h3><p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-600">{{ fieldOptimizationDraft.before }}</p></section>
-          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><h3 class="text-xs font-semibold text-personal-800">应用后（可编辑）</h3><textarea v-model="fieldOptimizationDraft.after" rows="9" class="mt-2 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm leading-6 text-gray-700 outline-none focus:border-personal-600" /><div v-if="fieldOptimizationDiff.length" class="mt-3 border-t border-personal-100 pt-3"><p class="text-[10px] font-semibold text-personal-700">词语级变化</p><p class="mt-2 whitespace-pre-wrap text-sm leading-6"><span v-for="(segment, index) in fieldOptimizationDiff" :key="index" :class="segment.type === 'added' ? 'rounded bg-emerald-100 text-emerald-900' : segment.type === 'removed' ? 'rounded bg-rose-100 text-rose-700 line-through' : 'text-gray-500'">{{ segment.text }}</span></p></div><div v-if="fieldClaimRisks.length" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3"><p class="flex items-center gap-1 text-xs font-semibold text-amber-900"><AlertTriangle class="h-3.5 w-3.5" /> AI 新增事实核对</p><ul class="mt-2 space-y-1 text-[11px] leading-5 text-amber-800"><li v-for="risk in fieldClaimRisks" :key="`${risk.category}-${risk.value}`">• {{ risk.message }}</li></ul><label class="mt-2 flex items-start gap-2 text-[11px] font-medium text-amber-900"><input v-model="fieldClaimsConfirmed" type="checkbox" class="mt-0.5" /> 已核对新增事实，确认内容真实且可证明</label></div></section>
+          <section class="rounded-lg border border-personal-200 bg-personal-50/40 p-4"><h3 class="text-xs font-semibold text-personal-800">应用后（可编辑）</h3><textarea v-model="fieldOptimizationDraft.after" aria-label="修改后的内容" :disabled="fieldOptimizing || fieldApplying" rows="9" class="mt-2 w-full rounded-md border border-personal-200 bg-white px-3 py-2 text-sm leading-6 text-gray-700 outline-none focus:border-personal-600" /><div v-if="fieldOptimizationDiff.length" class="mt-3 border-t border-personal-100 pt-3"><p class="text-[10px] font-semibold text-personal-700">词语级变化</p><p class="mt-2 whitespace-pre-wrap text-sm leading-6"><span v-for="(segment, index) in fieldOptimizationDiff" :key="index" :class="segment.type === 'added' ? 'rounded bg-emerald-100 text-emerald-900' : segment.type === 'removed' ? 'rounded bg-rose-100 text-rose-700 line-through' : 'text-gray-500'">{{ segment.text }}</span></p></div><div v-if="fieldClaimRisks.length" class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3"><p class="flex items-center gap-1 text-xs font-semibold text-amber-900"><AlertTriangle class="h-3.5 w-3.5" /> AI 新增事实核对</p><ul class="mt-2 space-y-1 text-[11px] leading-5 text-amber-800"><li v-for="risk in fieldClaimRisks" :key="`${risk.category}-${risk.value}`">• {{ risk.message }}</li></ul><label class="mt-2 flex items-start gap-2 text-[11px] font-medium text-amber-900"><input v-model="fieldClaimsConfirmed" type="checkbox" class="mt-0.5" /> 已核对新增事实，确认内容真实且可证明</label></div></section>
         </div>
         <div class="border-t border-gray-100 px-5 py-4">
-          <label class="block text-xs text-gray-600">不满意？补充要求后再次生成<input v-model="fieldOptimizationDraft.instruction" class="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs outline-none focus:border-personal-500" placeholder="例如：更精简，突出技术决策，不添加未经证实的数据" /></label>
+          <label class="block text-xs text-gray-600">不满意？补充要求后再次生成<input v-model="fieldOptimizationDraft.instruction" :disabled="fieldOptimizing || fieldApplying" class="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs outline-none focus:border-personal-500" placeholder="例如：更精简，突出技术决策，不添加未经证实的数据" /></label>
           <div class="mt-3 flex justify-end gap-2"><button class="btn-personal-outline text-xs" :disabled="fieldOptimizing || fieldApplying" @click="rerunFieldOptimization"><Loader2 v-if="fieldOptimizing" class="h-3.5 w-3.5 animate-spin" /><Wand2 v-else class="h-3.5 w-3.5" /> AI 再次优化</button><button class="btn-personal text-xs" :disabled="fieldOptimizing || fieldApplying || !fieldOptimizationDraft.after.trim() || (fieldClaimRisks.length > 0 && !fieldClaimsConfirmed)" @click="confirmFieldOptimization"><Loader2 v-if="fieldApplying" class="h-3.5 w-3.5 animate-spin" /><Check v-else class="h-3.5 w-3.5" /> 创建快照并应用</button></div>
         </div>
       </div>
