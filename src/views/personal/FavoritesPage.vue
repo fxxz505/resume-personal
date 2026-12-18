@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { displayJobSalary, displayJobSource } from '@/utils/jobPresentation'
+import { wasSubmitted } from '@/utils/analyticsContext'
 import { jobsApi } from '@/api'
 import type { JobListing } from '@/types'
 import {
@@ -19,7 +20,8 @@ const favoriteJobs = computed(() => {
 })
 
 /** 已投递的职位ID集合 */
-const appliedJobIds = computed(() => new Set(store.applications.map((a) => a.jobId)))
+const appliedJobIds = computed(() => new Set(store.applications.filter(wasSubmitted).map(a => a.jobId)))
+const pendingJobIds = computed(() => new Set(store.applications.filter(a => a.currentStatus === 'pending').map(a => a.jobId)))
 
 const _recordingJobId = ref<string | null>(null)
 const selectedFavorite = ref<JobListing | null>(null)
@@ -203,7 +205,7 @@ function displaySalary(job: { salaryText?: string; salaryMin: number; salaryMax:
           </div>
 
           <!-- 操作按钮 -->
-          <div class="mt-3 flex items-center gap-2 border-t border-gray-100 pt-3">
+          <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3">
             <button
               class="flex items-center gap-1 rounded border border-gray-200 px-2.5 py-1 text-xs text-gray-600 transition hover:bg-gray-50"
               v-if="job.jobUrl"
@@ -211,8 +213,10 @@ function displaySalary(job: { salaryText?: string; salaryMin: number; salaryMax:
             >
               <ExternalLink class="h-3 w-3" /> 查看原帖
             </button>
+            <router-link :to="{ name: 'customization', query: { jobId: job.id } }" class="rounded border px-2 py-1 text-xs text-personal-700" @click.stop>定制简历</router-link>
+            <router-link v-if="pendingJobIds.has(job.id)" to="/tracking" class="text-xs text-personal-700" @click.stop>待投递 · 去管理</router-link>
             <button
-              v-if="!appliedJobIds.has(job.id)"
+              v-else-if="!appliedJobIds.has(job.id)"
               class="flex items-center gap-1 rounded bg-personal-700 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-personal-800 disabled:opacity-50"
               :disabled="_recordingJobId === job.id"
               @click.stop="recordApplication(job.id)"
@@ -256,7 +260,7 @@ function displaySalary(job: { salaryText?: string; salaryMin: number; salaryMax:
           </section>
 
           <div class="mt-5 flex flex-wrap justify-end gap-2 border-t border-gray-100 pt-4">
-            <button v-if="!appliedJobIds.has(selectedFavorite.id)" class="inline-flex items-center gap-1 rounded-md bg-personal-700 px-3 py-2 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="_recordingJobId === selectedFavorite.id" @click="recordApplication(selectedFavorite.id)"><Loader2 v-if="_recordingJobId === selectedFavorite.id" class="h-3 w-3 animate-spin" /><ClipboardList v-else class="h-3 w-3" /> 记录投递</button>
+            <button v-if="!appliedJobIds.has(selectedFavorite.id) && !pendingJobIds.has(selectedFavorite.id)" class="inline-flex items-center gap-1 rounded-md bg-personal-700 px-3 py-2 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="_recordingJobId === selectedFavorite.id" @click="recordApplication(selectedFavorite.id)"><Loader2 v-if="_recordingJobId === selectedFavorite.id" class="h-3 w-3 animate-spin" /><ClipboardList v-else class="h-3 w-3" /> 记录投递</button>
             <button class="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-600 hover:bg-gray-50" @click="selectedFavorite = null">关闭</button>
           </div>
         </div>

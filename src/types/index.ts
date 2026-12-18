@@ -136,6 +136,7 @@ export interface Application {
   submittedResume?: Resume
   submittedAt?: string
   jobId?: string
+  customizationId?: string
   currentStatus: ApplicationStatus
   matchScore?: number
   contactName?: string
@@ -307,6 +308,9 @@ export interface ATSIssue {
 
 // ========== 简历定制化引擎 ==========
 export interface ResumeCustomization {
+  jobId?: string
+  mode?: 'local' | 'ai'
+  originalSummary?: string
   id: string
   sourceResumeId: string
   targetCompany: string

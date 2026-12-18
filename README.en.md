@@ -22,7 +22,8 @@ Open the [local demo](http://127.0.0.1:5174/demo) after starting the server. If 
 1. Cycle through 12 templates with the arrow buttons. The `template` query parameter selects the layout. The demo always shows fictional content.
 2. Choose **复制并编辑** to create a separate local copy. Replace all sample details, including metrics and links. Save with Ctrl+S or Cmd+S.
 3. Choose **打印 / 导出 PDF** to review issues and print. Select **Save as PDF** in the browser dialog.
-4. Open **投递管理** to track applications and schedule follow-ups.
+4. In **职位收藏**, choose **定制简历** to tailor a copy. The default local mode prioritizes existing skills and projects without sending data to a model. Review the differences and save the copy.
+5. Choose **加入待投递** to track the saved version. Mark it as submitted in **投递管理** only after applying externally.
 
 ## Where your data goes
 

@@ -793,10 +793,10 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function generateCustomization(sourceResumeId: string, targetCompany: string, targetPosition: string, jobDescription: string) {
+  async function generateCustomization(sourceResumeId: string, targetCompany: string, targetPosition: string, jobDescription: string, mode: 'local' | 'ai', jobId?: string) {
     loading.value.submitting = true
     try {
-      const res = await api.customization.generate(sourceResumeId, targetCompany, targetPosition, jobDescription)
+      const res = await api.customization.generate(sourceResumeId, targetCompany, targetPosition, jobDescription, mode, jobId)
       customizations.value.unshift(res.data)
       toast.success('定制化简历已生成')
       return res.data
@@ -818,10 +818,12 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function applyCustomizationAsResume(customizationId: string, title: string) {
+  async function applyCustomizationAsResume(customizationId: string, title: string, summary: string) {
     loading.value.submitting = true
     try {
-      const res = await api.customization.applyAsResume(customizationId, title)
+      const res = await api.customization.applyAsResume(customizationId, title, summary)
+      const item = customizations.value.find(row => row.id === customizationId)
+      if (item) item.appliedResumeId = res.data.id
       resumes.value.unshift(res.data)
       toast.success('已保存为新简历')
       return res.data

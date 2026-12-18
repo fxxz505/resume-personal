@@ -1,166 +1,174 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ArrowRight, FileText, Trash2 } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
 import type { ResumeCustomization } from '@/types'
-import {
-  ArrowRight, Check, CheckCircle2, CircleAlert, FileText, Loader2, Plus,
-  Send, Sparkles, Target, Trash2, Wand2, X,
-} from 'lucide-vue-next'
+import { compareContent } from '@/utils/versionDiff'
+import { findUnverifiedResumeClaims } from '@/utils/aiReview'
 
 const store = useAppStore()
-
-const showForm = ref(false)
-const generating = ref(false)
-const form = ref({ sourceResumeId: '', targetCompany: '', targetPosition: '', jobDescription: '' })
-const selectedCustomization = ref<ResumeCustomization | null>(null)
-const showApplyDialog = ref(false)
-const applyTitle = ref('')
-const creatingApplicationId = ref<string | null>(null)
-
-const hasResumes = computed(() => store.resumes.length > 0)
-const totalMatchedKeywords = computed(() => store.customizations.reduce((total, item) => total + item.matchedKeywords.length, 0))
-const averageMatchScore = computed(() => {
-  if (!store.customizations.length) return 0
-  return Math.round(store.customizations.reduce((total, item) => total + item.matchScore, 0) / store.customizations.length)
+const route = useRoute()
+const mode = ref<'local' | 'ai'>('local')
+const sourceId = ref('')
+const company = ref('')
+const position = ref('')
+const jd = ref('')
+const jobId = ref('')
+const job = computed(() => store.jobs.find(row => row.id === jobId.value))
+const selected = ref('')
+const draft = computed(() => store.customizations.find(item => item.id === selected.value))
+const source = computed(() => store.resumes.find(row => row.id === draft.value?.sourceResumeId))
+const saved = computed(() => store.resumes.find(row => row.id === draft.value?.appliedResumeId))
+const title = ref('')
+const summary = ref('')
+const verified = ref(false)
+const busy = ref(false)
+const error = ref('')
+const original = computed(() => draft.value?.originalSummary ?? source.value?.content.basicInfo.summary ?? '')
+const risks = computed(() => findUnverifiedResumeClaims(original.value, summary.value))
+const changes = computed(() => {
+  if (!source.value || !draft.value) return []
+  const content = draft.value.customizedContent
+  return compareContent(source.value.content, saved.value?.content ?? { ...content, basicInfo: { ...content.basicInfo, summary: summary.value } })
 })
+const linked = computed(() => store.applications.filter(row => draft.value && (row.customizationId === draft.value.id ||
+  (draft.value.jobId && row.jobId === draft.value.jobId) || (draft.value.appliedResumeId && row.resumeId === draft.value.appliedResumeId))))
+watch(summary, () => { verified.value = false })
+watch(() => store.resumes, rows => {
+  if (!sourceId.value) sourceId.value = store.currentResume?.id || rows[0]?.id || ''
+}, { immediate: true })
+watch(() => store.jobs.find(row => row.id === route.query.jobId), row => {
+  if (!row) return
+  jobId.value = row.id
+  company.value = row.company
+  position.value = row.position
+  jd.value = row.jobDescription || ''
+}, { immediate: true })
 
-function getResumeTitle(id?: string) {
-  return store.resumes.find((resume) => resume.id === id)?.title || '源简历已删除'
+function review(item: ResumeCustomization) {
+  selected.value = item.id
+  title.value = `${item.targetCompany} · ${item.targetPosition}`
+  summary.value = item.customizedSummary || item.customizedContent.basicInfo.summary || ''
+  verified.value = false
+  error.value = ''
+  document.querySelector('main')?.scrollTo(0, 0)
 }
-
-function applicationCount(customization: ResumeCustomization) {
-  if (!customization.appliedResumeId) return 0
-  return store.applications.filter((application) => application.resumeId === customization.appliedResumeId).length
+async function run(task: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try { await task() }
+  catch (e) { error.value = e instanceof Error ? e.message : '操作失败，请重试' }
+  finally { busy.value = false }
 }
-
-async function submitGenerate() {
-  if (!form.value.sourceResumeId || !form.value.targetCompany || !form.value.targetPosition || !form.value.jobDescription) return
-  generating.value = true
-  try {
-    await store.generateCustomization(form.value.sourceResumeId, form.value.targetCompany, form.value.targetPosition, form.value.jobDescription)
-    showForm.value = false
-    form.value = { sourceResumeId: '', targetCompany: '', targetPosition: '', jobDescription: '' }
-  } finally {
-    generating.value = false
-  }
+function submitGenerate() {
+  return run(async () => {
+    const id = job.value?.company === company.value && job.value.position === position.value ? jobId.value : undefined
+    review(await store.generateCustomization(sourceId.value, company.value.trim(), position.value.trim(), jd.value.trim(), mode.value, id))
+  })
 }
-
-function viewDetail(customization: ResumeCustomization) {
-  selectedCustomization.value = customization
+function save(item: ResumeCustomization) {
+  return run(async () => { await store.applyCustomizationAsResume(item.id, title.value.trim(), summary.value.trim()) })
 }
-
-function openApplyDialog(customization: ResumeCustomization) {
-  selectedCustomization.value = customization
-  applyTitle.value = `${customization.targetCompany}-${customization.targetPosition}-定制版`
-  showApplyDialog.value = true
+function track(item: ResumeCustomization) {
+  return run(async () => { await store.createApplicationFromCustomization(item.id) })
 }
-
-async function confirmApply() {
-  if (!selectedCustomization.value || !applyTitle.value.trim()) return
-  try {
-    await store.applyCustomizationAsResume(selectedCustomization.value.id, applyTitle.value.trim())
-    showApplyDialog.value = false
-    selectedCustomization.value = null
-  } catch {
-    // Store displays the error message.
-  }
-}
-
-async function createApplication(customization: ResumeCustomization) {
-  creatingApplicationId.value = customization.id
-  try {
-    await store.createApplicationFromCustomization(customization.id)
-  } finally {
-    creatingApplicationId.value = null
-  }
-}
-
-function matchTone(score: number) {
-  if (score >= 70) return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-  if (score >= 40) return 'bg-amber-50 text-amber-700 ring-amber-200'
-  return 'bg-rose-50 text-rose-700 ring-rose-200'
+function remove(item: ResumeCustomization) {
+  if (!window.confirm('删除这条定制记录？已保存的简历和投递记录会保留。')) return
+  if (selected.value === item.id) selected.value = ''
+  void store.deleteCustomization(item.id)
 }
 </script>
 
 <template>
-  <div class="workflow-page mx-auto max-w-7xl space-y-5 p-4 sm:p-6">
-    <section class="overflow-hidden rounded-2xl bg-slate-950 px-5 py-6 text-white shadow-sm sm:px-7 sm:py-8">
-      <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-        <div class="max-w-2xl">
-          <div class="mb-3 flex items-center gap-2 text-xs font-semibold tracking-[0.18em] text-cyan-300">
-            <Wand2 class="h-4 w-4" /> RESUME STUDIO
-          </div>
-          <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">简历定制化引擎</h1>
-          <p class="mt-3 text-sm leading-6 text-slate-300">将源简历和岗位 JD 组合为可追踪的专属版本。先确认匹配，再保存或创建手动投递记录。</p>
+  <div class="tailor mx-auto max-w-4xl p-4 sm:p-8">
+    <header class="flex items-center justify-between gap-3">
+      <h1 class="text-2xl font-semibold tracking-tight">岗位定制</h1>
+      <button v-if="draft" :disabled="busy" @click="selected = ''; error = ''">返回定制列表</button>
+      <router-link v-else to="/favorites">从职位收藏选择 →</router-link>
+    </header>
+    <p v-if="error" role="alert" class="my-4 text-rose-700">{{ error }}</p>
+    <template v-if="draft">
+      <h2>{{ draft.targetCompany }} · {{ draft.targetPosition }}</h2>
+      <details><summary>查看职位描述</summary><p class="whitespace-pre-wrap">{{ draft.jobDescription }}</p></details>
+      <p class="mt-5 text-slate-500">{{ draft.mode === 'local' ? '本地关键词覆盖' : 'AI 估算匹配度' }} · {{ draft.matchedKeywords.length + draft.missingKeywords.length ? `${draft.matchScore}%` : '未识别关键词' }} · 仅供参考</p>
+      <div class="mt-3 grid gap-4 sm:grid-cols-2">
+        <div><strong>已有依据</strong><p class="text-emerald-700">{{ draft.matchedKeywords.join('、') || '暂无' }}</p></div>
+        <div><strong>待核对 · 未自动添加</strong><p class="text-amber-800">{{ draft.missingKeywords.join('、') || '暂无' }}</p></div>
+      </div>
+      <details v-if="draft.coverLetter"><summary>求职信草稿</summary><p class="whitespace-pre-wrap">{{ draft.coverLetter }}</p></details>
+      <template v-if="!saved">
+        <h2>核对独立版本</h2>
+        <p v-if="draft.appliedResumeId" class="text-amber-800">原定制版已删除。可以从生成时的草稿重新保存。</p>
+        <label>版本名称<input v-model="title" maxlength="150"></label>
+        <label>定制简介<textarea v-model="summary" rows="4" /></label>
+        <button v-if="summary !== original" @click="summary = original">保留原文</button>
+        <button v-if="summary !== draft.customizedSummary" @click="summary = draft.customizedSummary">恢复建议</button>
+        <label v-if="risks.length" class="text-amber-800"><input v-model="verified" type="checkbox"> 已核对新增事实：{{ risks.map(risk => risk.value).join('、') }}</label>
+      </template>
+      <h2>与源简历的差异 · {{ changes.length }}</h2>
+      <p class="text-slate-500">{{ source ? `对比当前保存的「${source.title}」` : '源简历已删除，无法对比' }}</p>
+      <p v-if="source && !changes.length">正文相同，可在独立版本中继续编辑。</p>
+      <div v-for="change in changes" :key="change.label" class="border-b py-3">
+        <strong>{{ change.label }}</strong>
+        <div class="mt-1 grid gap-2 sm:grid-cols-2">
+          <div class="bg-slate-100 p-2 text-slate-600">原文 · {{ change.current || '无' }}</div>
+          <div class="bg-emerald-50 p-2 text-emerald-900">定制 · {{ change.target || '无' }}</div>
         </div>
-        <button class="inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300" :disabled="!hasResumes" @click="showForm = true">
-          <Sparkles class="h-4 w-4" /> 新建定制
-        </button>
       </div>
-      <div class="mt-7 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-slate-700 sm:grid-cols-4">
-        <div class="bg-slate-900/80 p-3"><p class="text-xs text-slate-400">定制版本</p><p class="mt-1 text-xl font-semibold">{{ store.customizations.length }}</p></div>
-        <div class="bg-slate-900/80 p-3"><p class="text-xs text-slate-400">平均匹配度</p><p class="mt-1 text-xl font-semibold">{{ averageMatchScore }}%</p></div>
-        <div class="bg-slate-900/80 p-3"><p class="text-xs text-slate-400">已匹配关键词</p><p class="mt-1 text-xl font-semibold">{{ totalMatchedKeywords }}</p></div>
-        <div class="bg-slate-900/80 p-3"><p class="text-xs text-slate-400">可用源简历</p><p class="mt-1 text-xl font-semibold">{{ store.resumes.length }}</p></div>
-      </div>
-    </section>
-
-    <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div class="flex items-center gap-3">
-        <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700"><Target class="h-5 w-5" /></div>
-        <div><h2 class="font-semibold text-slate-900">定制流程</h2><p class="text-xs text-slate-500">每一步都保留在本地，投递需要你手动确认。</p></div>
-      </div>
-      <div class="mt-5 grid gap-4 md:grid-cols-3">
-        <div class="flex gap-3"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">1</span><div><p class="text-sm font-medium text-slate-800">选择源简历与岗位 JD</p><p class="mt-1 text-xs leading-5 text-slate-500">提供公司、岗位和完整职责要求。</p></div></div>
-        <div class="flex gap-3"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">2</span><div><p class="text-sm font-medium text-slate-800">检查关键词与摘要</p><p class="mt-1 text-xs leading-5 text-slate-500">确认匹配、缺失关键词和定制摘要。</p></div></div>
-        <div class="flex gap-3"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">3</span><div><p class="text-sm font-medium text-slate-800">保存或创建投递</p><p class="mt-1 text-xs leading-5 text-slate-500">生成独立版本，便于后续 A/B 统计。</p></div></div>
-      </div>
-    </section>
-
-    <div v-if="store.loading.customization" class="flex min-h-72 items-center justify-center rounded-2xl border border-slate-200 bg-white"><Loader2 class="h-7 w-7 animate-spin text-cyan-600" /></div>
-
-    <section v-else-if="store.customizations.length === 0" class="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center shadow-sm">
-      <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-50 text-cyan-700"><Wand2 class="h-7 w-7" /></div>
-      <h2 class="mt-5 text-lg font-semibold text-slate-900">从一个岗位开始定制</h2>
-      <p class="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">粘贴 JD 后生成关键词匹配、定制摘要和求职信草稿；不会自动投递或同步外部平台。</p>
-      <button class="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-300" :disabled="!hasResumes" @click="showForm = true"><Plus class="h-4 w-4" /> 创建第一份定制简历</button>
-      <p v-if="!hasResumes" class="mt-3 text-xs text-amber-700">请先在工作台创建或导入一份源简历。</p>
-    </section>
-
-    <section v-else class="space-y-4">
-      <div class="flex items-end justify-between"><div><h2 class="text-lg font-semibold text-slate-900">定制记录</h2><p class="mt-1 text-sm text-slate-500">点击卡片查看摘要、关键词和求职信。</p></div><span class="text-xs text-slate-400">按创建时间排序</span></div>
-      <div class="grid gap-4 xl:grid-cols-2">
-        <article v-for="customization in store.customizations" :key="customization.id" class="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-cyan-300 hover:shadow-md">
-          <div class="flex items-start justify-between gap-4">
-            <button class="min-w-0 text-left" @click="viewDetail(customization)"><p class="truncate text-base font-semibold text-slate-900">{{ customization.targetCompany }} <span class="text-slate-300">/</span> {{ customization.targetPosition }}</p><p class="mt-1 text-xs text-slate-500">源简历：{{ getResumeTitle(customization.sourceResumeId) }}</p></button>
-            <span class="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ring-1" :class="matchTone(customization.matchScore)">{{ customization.matchScore }}% 匹配</span>
+      <button v-if="!saved" class="primary mt-5" :disabled="busy || !title.trim() || (!!risks.length && !verified)" @click="save(draft)">确认保存独立版本</button>
+      <template v-else>
+        <h2>已保存 · {{ saved.title }}</h2>
+        <div class="flex flex-wrap items-center gap-4">
+          <router-link :to="{ name: 'workspace', query: { resumeId: saved.id } }">编辑定制版 →</router-link>
+          <button v-if="!linked.length" class="primary" :disabled="busy" @click="track(draft)">加入待投递</button>
+          <router-link v-else to="/tracking">查看投递记录（{{ linked.length }}）</router-link>
+        </div>
+        <p class="mt-3 text-slate-500">仅在本地记录。实际投递后，请在投递管理中更新状态。</p>
+      </template>
+    </template>
+    <template v-else>
+      <form v-if="store.resumes.length" @submit.prevent="submitGenerate">
+        <fieldset :disabled="busy">
+          <label>源简历 · 使用最近保存的正文<select v-model="sourceId" required><option v-for="row in store.resumes" :key="row.id" :value="row.id">{{ row.title }}</option></select></label>
+          <div class="grid gap-x-4 sm:grid-cols-2">
+            <label>目标公司<input v-model="company" required maxlength="100"></label>
+            <label>目标岗位<input v-model="position" required maxlength="100"></label>
           </div>
-          <p class="mt-4 line-clamp-2 text-sm leading-6 text-slate-600">{{ customization.customizedSummary || '尚未生成定制摘要。' }}</p>
-          <div class="mt-4 grid grid-cols-2 gap-3 border-y border-slate-100 py-3 text-xs"><div><p class="text-slate-400">已匹配</p><p class="mt-1 font-semibold text-emerald-700">{{ customization.matchedKeywords.length }} 个关键词</p></div><div><p class="text-slate-400">关联投递</p><p class="mt-1 font-semibold text-slate-700">{{ applicationCount(customization) }} 条记录</p></div></div>
-          <div class="mt-4 flex flex-wrap gap-1.5"><span v-for="keyword in customization.matchedKeywords.slice(0, 5)" :key="keyword" class="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">{{ keyword }}</span><span v-if="customization.missingKeywords.length" class="rounded-md bg-rose-50 px-2 py-1 text-xs text-rose-700">缺 {{ customization.missingKeywords.length }} 项</span></div>
-          <div class="mt-5 flex flex-wrap gap-2"><button class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="viewDetail(customization)">查看详情 <ArrowRight class="h-3.5 w-3.5" /></button><button class="inline-flex items-center gap-1.5 rounded-lg bg-cyan-50 px-3 py-2 text-xs font-medium text-cyan-800 hover:bg-cyan-100" @click="openApplyDialog(customization)"><FileText class="h-3.5 w-3.5" /> 保存版本</button><button class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-60" :disabled="creatingApplicationId === customization.id" @click="createApplication(customization)"><Loader2 v-if="creatingApplicationId === customization.id" class="h-3.5 w-3.5 animate-spin" /><Send v-else class="h-3.5 w-3.5" /> 创建投递</button><button class="ml-auto rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="删除定制记录" @click="store.deleteCustomization(customization.id)"><Trash2 class="h-4 w-4" /></button></div>
-        </article>
+          <label>职位描述<textarea v-model="jd" required rows="5" maxlength="12000" placeholder="粘贴岗位职责和技能要求" /></label>
+          <div class="flex flex-wrap gap-5">
+            <label><input v-model="mode" type="radio" value="local"> 本地整理</label>
+            <label><input v-model="mode" type="radio" value="ai"> AI 改写简介</label>
+          </div>
+          <p class="mb-4 text-slate-500">{{ mode === 'local' ? '按关键词将相关技能和项目排在前面，不新增经历，也不发送数据。' : '将向已配置的模型发送简历摘要和岗位信息，生成简介与求职信草稿。' }}</p>
+          <button class="primary" :disabled="!sourceId || !company.trim() || !position.trim() || !jd.trim()">{{ busy ? '生成中…' : '生成定制草稿' }} <ArrowRight class="inline h-4 w-4" /></button>
+        </fieldset>
+      </form>
+      <router-link v-else class="mt-6 block" to="/workspace">先创建或导入简历 →</router-link>
+      <h2>定制记录 · {{ store.customizations.length }}</h2>
+      <div v-for="item in store.customizations" :key="item.id" class="flex items-center gap-3 border-b py-3">
+        <FileText class="h-5 w-5 shrink-0 text-slate-400" />
+        <button class="min-w-0 flex-1 text-left" :disabled="busy" @click="review(item)">
+          <strong>{{ item.targetCompany }} · {{ item.targetPosition }}</strong>
+          <span class="block text-xs text-slate-500">{{ new Date(item.createdAt).toLocaleDateString() }} · {{ item.appliedResumeId ? store.resumes.some(row => row.id === item.appliedResumeId) ? '已保存' : '版本已删除' : '待核对' }}</span>
+        </button>
+        <button aria-label="删除定制记录" :disabled="busy" @click="remove(item)"><Trash2 class="h-4 w-4" /></button>
       </div>
-    </section>
-
-    <teleport to="body"><div v-if="showForm" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" @click.self="showForm = false"><div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"><div class="flex items-start justify-between"><div><p class="text-xs font-semibold tracking-wider text-cyan-700">NEW CUSTOMIZATION</p><h2 class="mt-1 text-xl font-bold text-slate-900">生成定制化简历</h2><p class="mt-1 text-sm text-slate-500">先生成草稿，再决定是否保存为独立简历。</p></div><button class="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="关闭" @click="showForm = false"><X class="h-5 w-5" /></button></div><div class="mt-6 space-y-4"><label class="block"><span class="mb-1.5 block text-sm font-medium text-slate-700">源简历 <b class="text-rose-600">*</b></span><select v-model="form.sourceResumeId" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100"><option value="">请选择简历</option><option v-for="resume in store.resumes" :key="resume.id" :value="resume.id">{{ resume.title }}</option></select></label><div class="grid gap-4 sm:grid-cols-2"><label><span class="mb-1.5 block text-sm font-medium text-slate-700">目标公司 <b class="text-rose-600">*</b></span><input v-model="form.targetCompany" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100" placeholder="例如：字节跳动" /></label><label><span class="mb-1.5 block text-sm font-medium text-slate-700">目标岗位 <b class="text-rose-600">*</b></span><input v-model="form.targetPosition" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100" placeholder="例如：前端工程师" /></label></div><label class="block"><span class="mb-1.5 block text-sm font-medium text-slate-700">岗位 JD <b class="text-rose-600">*</b></span><textarea v-model="form.jobDescription" class="h-48 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm leading-6 outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100" placeholder="粘贴岗位职责、任职要求和优先条件…"></textarea></label></div><div class="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end"><button class="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" @click="showForm = false">取消</button><button class="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-300" :disabled="generating || !form.sourceResumeId || !form.targetCompany || !form.targetPosition || !form.jobDescription" @click="submitGenerate"><Loader2 v-if="generating" class="h-4 w-4 animate-spin" /><Sparkles v-else class="h-4 w-4" />{{ generating ? '正在生成…' : '生成定制草稿' }}</button></div></div></div></teleport>
-
-    <teleport to="body"><div v-if="selectedCustomization && !showApplyDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" @click.self="selectedCustomization = null"><div class="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"><div class="flex items-start justify-between gap-4"><div><p class="text-xs font-semibold tracking-wider text-cyan-700">CUSTOMIZED RESUME</p><h2 class="mt-1 text-xl font-bold text-slate-900">{{ selectedCustomization.targetCompany }} / {{ selectedCustomization.targetPosition }}</h2><p class="mt-1 text-sm text-slate-500">{{ getResumeTitle(selectedCustomization.sourceResumeId) }} · {{ new Date(selectedCustomization.createdAt).toLocaleString('zh-CN') }}</p></div><button class="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="关闭" @click="selectedCustomization = null"><X class="h-5 w-5" /></button></div><div class="mt-6 grid gap-4 sm:grid-cols-[1.35fr_0.65fr]"><section class="rounded-xl bg-slate-50 p-4"><p class="text-xs font-semibold text-slate-500">定制摘要</p><p class="mt-2 text-sm leading-6 text-slate-700">{{ selectedCustomization.customizedSummary || '未生成摘要' }}</p></section><section class="rounded-xl border border-cyan-100 bg-cyan-50 p-4"><p class="text-xs font-semibold text-cyan-700">JD 匹配度</p><p class="mt-1 text-3xl font-bold text-cyan-900">{{ selectedCustomization.matchScore }}%</p><p class="mt-1 text-xs text-cyan-700">用于辅助判断，不代表投递结果。</p></section></div><div class="mt-5 grid gap-4 sm:grid-cols-2"><section><p class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-emerald-800"><CheckCircle2 class="h-4 w-4" /> 已匹配关键词</p><div class="flex flex-wrap gap-1.5"><span v-for="keyword in selectedCustomization.matchedKeywords" :key="keyword" class="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">{{ keyword }}</span><span v-if="!selectedCustomization.matchedKeywords.length" class="text-xs text-slate-400">暂无</span></div></section><section><p class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-rose-800"><CircleAlert class="h-4 w-4" /> 需补充关键词</p><div class="flex flex-wrap gap-1.5"><span v-for="keyword in selectedCustomization.missingKeywords" :key="keyword" class="rounded-md bg-rose-50 px-2 py-1 text-xs text-rose-700">{{ keyword }}</span><span v-if="!selectedCustomization.missingKeywords.length" class="text-xs text-slate-400">暂无</span></div></section></div><section v-if="selectedCustomization.coverLetter" class="mt-5"><p class="mb-2 text-sm font-semibold text-slate-800">求职信草稿</p><pre class="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-700">{{ selectedCustomization.coverLetter }}</pre></section><div class="mt-6 flex flex-wrap gap-2 border-t border-slate-100 pt-5"><button class="inline-flex items-center gap-1.5 rounded-xl bg-cyan-50 px-3.5 py-2.5 text-sm font-medium text-cyan-800 hover:bg-cyan-100" @click="openApplyDialog(selectedCustomization)"><Check class="h-4 w-4" /> 保存为独立简历</button><button class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-60" :disabled="creatingApplicationId === selectedCustomization.id" @click="createApplication(selectedCustomization)"><Loader2 v-if="creatingApplicationId === selectedCustomization.id" class="h-4 w-4 animate-spin" /><Send v-else class="h-4 w-4" /> 创建手动投递</button></div></div></div></teleport>
-
-    <teleport to="body"><div v-if="showApplyDialog" class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/45 p-4" @click.self="showApplyDialog = false"><div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><div class="flex items-center gap-3"><div class="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700"><FileText class="h-5 w-5" /></div><div><h2 class="font-semibold text-slate-900">保存为独立简历</h2><p class="text-xs text-slate-500">原始简历不会被覆盖。</p></div></div><label class="mt-5 block"><span class="mb-1.5 block text-sm font-medium text-slate-700">版本名称</span><input v-model="applyTitle" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100" /></label><div class="mt-6 flex justify-end gap-3"><button class="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" @click="showApplyDialog = false">取消</button><button class="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50" :disabled="!applyTitle.trim()" @click="confirmApply">确认保存</button></div></div></div></teleport>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.workflow-page > section { border-radius: 0.5rem; box-shadow: none; }
-.workflow-page > section:first-child { background: #fff; border: 1px solid #e5e7eb; color: #111827; }
-.workflow-page > section:first-child h1 { color: #111827 !important; }
-.workflow-page > section:first-child p { color: #6b7280 !important; }
-.workflow-page > section:first-child button { background: #0f766e !important; color: #fff !important; }
-.workflow-page > section:first-child [class*='bg-slate-900'],
-.workflow-page > section:first-child [class*='bg-slate-700'] { background: #f9fafb !important; }
-.workflow-page > section:first-child [class*='text-slate-400'] { color: #6b7280 !important; }
-.workflow-page [class*='text-cyan'] { color: #0f766e !important; }
-.workflow-page [class*='bg-cyan'] { background-color: #f0fdfa; }
-.workflow-page [class*='border-cyan'] { border-color: #99f6e4; }
+.tailor { color: #1e293b; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+h2 { margin: 28px 0 10px; font-size: 18px; font-weight: 600; }
+label { display: block; margin: 16px 0 6px; font-weight: 500; }
+input:not([type]), select, textarea { display: block; width: 100%; padding: 9px 12px; margin-top: 5px; border: 1px solid #cbd5e1; border-radius: 8px; background: white; font-weight: 400; }
+fieldset { min-width: 0; }
+summary, a, button { cursor: pointer; color: #0f766e; font-weight: 500; }
+details { margin: 12px 0; }
+button { padding: 8px; }
+.primary { color: white; background: #115e59; padding: 10px 18px; border-radius: 8px; }
+button:hover, a:hover { text-decoration: underline; }
+button:disabled { opacity: .55; cursor: default; }
 </style>
