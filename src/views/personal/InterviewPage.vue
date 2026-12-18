@@ -315,17 +315,16 @@ const interviewTypeLabels: Record<string, string> = {
             <div
               v-for="app in pastInterviews"
               :key="`${app.id}-${app.round}`"
-              class="cursor-pointer rounded-lg border border-gray-100 bg-gray-50 p-2.5 opacity-75 transition hover:opacity-100"
-              role="button" tabindex="0" @keydown.enter="editRound(app)" @keydown.space.prevent="editRound(app)" @click="editRound(app)"
+              class="rounded-lg border border-gray-200 bg-white p-3 text-sm"
             >
-              <div class="flex items-start justify-between">
-                <div class="flex-1">
-                  <p class="text-xs font-semibold text-gray-600">{{ app.company }}</p>
-                  <p class="text-[10px] text-gray-400">{{ app.position }} · 第 {{ app.round + 1 }} 轮</p>
-                </div>
-                <span class="rounded bg-gray-100 px-1 py-0.5 text-[9px] text-gray-500">
-                  {{ new Date(app.interviewDate!).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) }}
-                </span>
+              <p class="break-words font-semibold">{{ app.company }} · {{ app.position }}</p>
+              <p class="mt-1 text-xs text-gray-600">第 {{ app.round + 1 }} 轮 · {{ new Date(app.interviewDate).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) }}</p>
+              <div class="mt-2 flex items-center justify-between">
+                <button class="p-2 text-gray-600" @click="editRound(app)">编辑安排</button>
+                <router-link class="rounded-md bg-personal-50 px-3 py-2 font-medium text-personal-700"
+                  :to="{ name: 'interview-review', query: { applicationId: app.id, round: app.round + 1 } }">
+                  {{ store.interviewReviews.some(item => item.applicationId === app.id && item.round === app.round + 1) ? '查看' : '记录' }}第 {{ app.round + 1 }} 轮复盘
+                </router-link>
               </div>
             </div>
             <div v-if="pastInterviews.length === 0" class="rounded-lg border border-dashed border-gray-200 p-4 text-center text-[10px] text-gray-300">

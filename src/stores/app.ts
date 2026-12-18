@@ -924,10 +924,6 @@ export const useAppStore = defineStore('app', () => {
     try {
       const res = await api.review.create(data)
       interviewReviews.value.unshift(res.data)
-      if (res.data.applicationId && res.data.outcome && res.data.outcome !== 'pending') {
-        const status = res.data.outcome === 'passed' ? 'interviewing' : 'rejected'
-        await updateApplicationStatus(res.data.applicationId, status)
-      }
       toast.success('复盘记录已保存')
       return res.data
     } catch (e) {
@@ -943,10 +939,6 @@ export const useAppStore = defineStore('app', () => {
       const res = await api.review.update(id, data)
       const idx = interviewReviews.value.findIndex((r) => r.id === id)
       if (idx !== -1) interviewReviews.value[idx] = res.data
-      if (res.data.applicationId && res.data.outcome && res.data.outcome !== 'pending') {
-        const status = res.data.outcome === 'passed' ? 'interviewing' : 'rejected'
-        await updateApplicationStatus(res.data.applicationId, status)
-      }
       return res.data
     } catch (e) {
       toast.error('更新失败')
