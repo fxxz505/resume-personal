@@ -18,6 +18,7 @@ import { hasExcessiveContentLoss } from '@/utils/aiContentRetention'
 import { getItem, removeItem, setItem, STORAGE_KEYS } from '@/api/localDb'
 import ResumeImportReviewDialog from '@/components/ResumeImportReviewDialog.vue'
 
+import { reviewCopy } from '@/utils/reviewCopy'
 import { reviewResume } from '@/utils/resumeReview'
 import { sampleResume } from '@/utils/sampleResume'
 
@@ -132,7 +133,10 @@ const sectionLabels: Record<ResumeSectionKey, string> = {
 }
 
 const editContent = ref<any>(sampling ? mergeContent(cloneContent(sampleResume)) : defaultContent())
-const groupedTechnicalSkills = computed(() => groupTechnicalSkills(editContent.value.skills?.technical || []))
+const privatePreview = ref(false)
+const previewContent = computed(() => privatePreview.value ? reviewCopy(editContent.value) : editContent.value)
+watch([activeTab, selectedResumeId], () => { privatePreview.value = false })
+const groupedTechnicalSkills = computed(() => groupTechnicalSkills(previewContent.value.skills?.technical || []))
 const savedContentSnapshot = ref('')
 const recoveredDraft = ref(false)
 const draftState = ref<'pending' | 'stored' | 'error'>('pending')
@@ -981,7 +985,22 @@ async function fixIssue(field: string) {
   control?.focus({ preventScroll: true })
   control?.scrollIntoView({ block: 'center' })
 }
+async function printReviewCopy() {
+  if (printing.value || !selectedResume.value || !privatePreview.value) return
+  printing.value = true
+  try {
+    await nextTick()
+    const element = resumePreview.value
+    if (!privatePreview.value || !element?.hasAttribute('data-review-copy')) throw new Error('请重新确认点评版预览')
+    await printPreviewAsPdf(element, { ...selectedResume.value, title: '简历点评版', content: previewContent.value })
+  } catch (e: any) {
+    toast.error(e?.message || '点评版导出失败')
+  } finally {
+    printing.value = false
+  }
+}
 async function requestPrint() {
+  if (privatePreview.value) return printReviewCopy()
   if (!reviewIssues.value.length) return printResume()
   activeTab.value = 'preview'
   reviewing.value = true
@@ -1080,8 +1099,8 @@ const stats = computed(() => [
           <Loader2 v-if="store.loading.submitting" class="h-3 w-3 animate-spin" />
           <Save v-else class="h-3 w-3" /> 保存
         </button>
-        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId || printing" title="检查简历，确认后保存并打开系统打印窗口" @click="requestPrint">
-          <Download class="h-3 w-3" /> 打印 / 导出 PDF
+        <button class="flex items-center gap-1 rounded-md border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50" :disabled="!selectedResumeId || printing" :title="privatePreview ? '不保存修改，直接打印点评版' : '检查简历，确认后保存并打开系统打印窗口'" @click="requestPrint">
+          <Download class="h-3 w-3" /> {{ privatePreview ? '导出点评版 PDF' : '打印 / 导出 PDF' }}
         </button>
         <button class="flex items-center gap-1 rounded-md bg-personal-700 px-3 py-1 text-xs font-medium text-white hover:bg-personal-800 disabled:opacity-50" :disabled="!selectedResumeId || aiLoading" @click="aiPanelOpen = !aiPanelOpen">
           <Loader2 v-if="aiLoading" class="h-3 w-3 animate-spin" />
@@ -1358,6 +1377,13 @@ const stats = computed(() => [
         <!-- 预览模式：根据模板配置渲染（主题色、字体、布局、头部样式等） -->
         <div v-if="selectedResume || sampling" v-show="activeTab === 'preview'">
           <section v-if="!sampling" class="preflight mx-auto max-w-3xl" aria-label="投递前检查">
+            <label class="review-privacy">
+              <input v-model="privatePreview" type="checkbox" :disabled="printing" />
+              隐私点评版
+              <span>{{ privatePreview ? '仅导出副本，不保存修改' : '隐藏身份信息后分享' }}</span>
+            </label>
+            <p v-if="privatePreview" class="pb-3 text-xs leading-5 text-gray-600" role="status">已隐藏姓名、联系方式、所在地和链接，替换了公司、学校和项目名称。请核对正文中的其他身份线索，再点顶部“导出点评版 PDF”。</p>
+            <template v-else>
             <button ref="reviewHeading" class="review-title" :aria-expanded="reviewing" aria-controls="review-list" @click="reviewing = !reviewing">
               <AlertTriangle v-if="reviewIssues.length" :size="16" class="text-amber-700" />
               <Check v-else :size="16" class="text-personal-700" />
@@ -1371,33 +1397,34 @@ const stats = computed(() => [
                 <strong>{{ issue.label }}</strong><span>{{ issue.message }}</span><ArrowRight :size="15" />
               </button>
             </div>
+            </template>
           </section>
-        <div ref="resumePreview" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
+        <div ref="resumePreview" :data-review-copy="privatePreview || undefined" class="mx-auto max-w-3xl bg-white p-10 shadow-sm tpl-resume" :class="layoutClass" :style="previewStyle">
           <!-- 头部：姓名 + 联系方式 + 个人简介 -->
           <header class="tpl-identity-card" :class="headerClass">
             <div class="tpl-name-panel">
               <p class="tpl-name-label">个人简历</p>
-              <h1 class="tpl-name">{{ editContent.basicInfo.name || '未填写姓名' }}</h1>
+              <h1 class="tpl-name">{{ previewContent.basicInfo.name || '未填写姓名' }}</h1>
             </div>
-            <dl class="tpl-contact-grid" aria-label="个人联系信息">
-              <div v-if="editContent.basicInfo.phone"><dt>电话</dt><dd>{{ editContent.basicInfo.phone }}</dd></div>
-              <div v-if="editContent.basicInfo.email"><dt>邮箱</dt><dd>{{ editContent.basicInfo.email }}</dd></div>
-              <div v-if="editContent.basicInfo.location"><dt>所在地</dt><dd>{{ editContent.basicInfo.location }}</dd></div>
-              <div v-for="link in editContent.basicInfo.links" :key="link"><dt>链接</dt><dd><a v-if="resumeWebLink(link)" :href="resumeWebLink(link)" target="_blank" rel="noopener noreferrer">{{ link }}</a><template v-else>{{ link }}</template></dd></div>
-              <div v-if="!editContent.basicInfo.phone && !editContent.basicInfo.email && !editContent.basicInfo.location && !editContent.basicInfo.links?.length" class="tpl-contact-empty">请在编辑区补充电话、邮箱和所在地</div>
+            <dl v-if="!privatePreview" class="tpl-contact-grid" aria-label="个人联系信息">
+              <div v-if="previewContent.basicInfo.phone"><dt>电话</dt><dd>{{ previewContent.basicInfo.phone }}</dd></div>
+              <div v-if="previewContent.basicInfo.email"><dt>邮箱</dt><dd>{{ previewContent.basicInfo.email }}</dd></div>
+              <div v-if="previewContent.basicInfo.location"><dt>所在地</dt><dd>{{ previewContent.basicInfo.location }}</dd></div>
+              <div v-for="link in previewContent.basicInfo.links" :key="link"><dt>链接</dt><dd><a v-if="resumeWebLink(link)" :href="resumeWebLink(link)" target="_blank" rel="noopener noreferrer">{{ link }}</a><template v-else>{{ link }}</template></dd></div>
+              <div v-if="!previewContent.basicInfo.phone && !previewContent.basicInfo.email && !previewContent.basicInfo.location && !previewContent.basicInfo.links?.length" class="tpl-contact-empty">请在编辑区补充电话、邮箱和所在地</div>
             </dl>
-            <div v-if="templateConfig.showPhoto" class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
+            <div v-if="!privatePreview && templateConfig.showPhoto" class="tpl-photo-slot" aria-label="证件照预留位置"><span>证件照</span></div>
           </header>
-          <p v-if="editContent.basicInfo.summary" class="tpl-summary">{{ editContent.basicInfo.summary }}</p>
+          <p v-if="previewContent.basicInfo.summary" class="tpl-summary">{{ previewContent.basicInfo.summary }}</p>
 
           <!-- 正文统一使用单栏，确保打印和 ATS 阅读顺序稳定。 -->
           <div class="tpl-body">
             <div class="tpl-main">
               <template v-for="section in orderedPreviewSections" :key="section">
               <!-- 教育背景 -->
-              <div v-if="section === 'education' && editContent.education.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'education' && previewContent.education.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">教育背景</h2>
-                <div v-for="(edu, idx) in editContent.education" :key="idx" class="tpl-entry mb-3">
+                <div v-for="(edu, idx) in previewContent.education" :key="idx" class="tpl-entry mb-3">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ edu.school }} · {{ edu.major }}</h3>
                     <span class="text-xs text-gray-400">{{ edu.startDate }} - {{ edu.endDate }}</span>
@@ -1411,9 +1438,9 @@ const stats = computed(() => [
               </div>
 
               <!-- 工作经历 -->
-              <div v-if="section === 'experience' && editContent.experience.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'experience' && previewContent.experience.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">工作经历</h2>
-                <div v-for="(exp, idx) in editContent.experience" :key="idx" class="tpl-entry mb-4">
+                <div v-for="(exp, idx) in previewContent.experience" :key="idx" class="tpl-entry mb-4">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ exp.company }} · {{ exp.position }}</h3>
                     <span class="text-xs text-gray-400">{{ exp.startDate }} - {{ exp.endDate }}</span>
@@ -1425,9 +1452,9 @@ const stats = computed(() => [
               </div>
 
               <!-- 项目经历 -->
-              <div v-if="section === 'projects' && editContent.projects.length > 0" class="mt-6 tpl-section">
+              <div v-if="section === 'projects' && previewContent.projects.length > 0" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">项目经历</h2>
-                <div v-for="(proj, idx) in editContent.projects" :key="idx" class="tpl-entry mb-4">
+                <div v-for="(proj, idx) in previewContent.projects" :key="idx" class="tpl-entry mb-4">
                   <div class="flex items-center justify-between">
                     <h3 class="font-semibold text-gray-800">{{ proj.name }}<template v-if="proj.role"> · {{ proj.role }}</template></h3>
                   </div>
@@ -1439,16 +1466,16 @@ const stats = computed(() => [
                   <ul v-if="proj.result" class="mt-1 space-y-1 text-sm tpl-text-primary"><li v-for="(point, pointIndex) in splitResumePoints(proj.result)" :key="pointIndex" class="flex gap-2"><span class="mt-2 h-1 w-1 shrink-0 rounded-full bg-personal-500" /> <span>{{ point }}</span></li></ul>
                 </div>
               </div>
-              <div v-if="section === 'skills' && (editContent.skills.technical.length > 0 || editContent.skills.soft.length > 0 || editContent.certifications?.length || editContent.languages?.length)" class="mt-6 tpl-section">
+              <div v-if="section === 'skills' && (previewContent.skills.technical.length > 0 || previewContent.skills.soft.length > 0 || previewContent.certifications?.length || previewContent.languages?.length)" class="mt-6 tpl-section">
                 <h2 class="mb-3 tpl-section-title text-lg font-bold text-gray-800">技能</h2>
                 <div class="tpl-skill-groups">
-                  <p v-if="editContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
+                  <p v-if="previewContent.skills.technical.length" class="tpl-skill-label">专业技能</p>
                   <dl v-if="groupedTechnicalSkills.length" class="tpl-skill-list"><div v-for="group in groupedTechnicalSkills" :key="group.label" class="tpl-skill-row"><dt>{{ group.label }}</dt><dd>{{ group.skills.join('、') }}</dd></div></dl>
-                  <p v-if="editContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
-                  <p class="tpl-skill-text text-sm leading-6">{{ editContent.skills.soft.join(' ｜ ') }}</p>
-                  <div v-if="editContent.certifications?.length || editContent.languages?.length" class="mt-4 space-y-2 text-sm text-gray-600">
-                    <p v-if="editContent.certifications?.length"><span class="font-medium text-gray-700">证书：</span>{{ editContent.certifications.join('、') }}</p>
-                    <p v-if="editContent.languages?.length"><span class="font-medium text-gray-700">语言能力：</span>{{ editContent.languages.join('、') }}</p>
+                  <p v-if="previewContent.skills.soft.length" class="tpl-skill-label mt-3">个人优势</p>
+                  <p class="tpl-skill-text text-sm leading-6">{{ previewContent.skills.soft.join(' ｜ ') }}</p>
+                  <div v-if="previewContent.certifications?.length || previewContent.languages?.length" class="mt-4 space-y-2 text-sm text-gray-600">
+                    <p v-if="previewContent.certifications?.length"><span class="font-medium text-gray-700">证书：</span>{{ previewContent.certifications.join('、') }}</p>
+                    <p v-if="previewContent.languages?.length"><span class="font-medium text-gray-700">语言能力：</span>{{ previewContent.languages.join('、') }}</p>
                   </div>
                 </div>
               </div>
@@ -1608,6 +1635,11 @@ const stats = computed(() => [
 </template>
 
 <style scoped>
+.review-privacy { display: flex; align-items: center; gap: 9px; min-height: 46px; cursor: pointer; font-size: 14px; font-weight: 600; }
+.review-privacy input { width: 17px; height: 17px; accent-color: #14685f; }
+.review-privacy span { margin-left: auto; color: #536767; font-size: 12px; font-weight: 400; }
+.review-privacy + .review-title { border-top: 1px solid #edf0f1; }
+[data-review-copy] .tpl-name-panel { grid-column: 1 / -1; }
 .preflight { padding: 0 20px; background: white; margin-block: 12px; border-block: 1px solid #e1e7e8; }
 .review-title, .review-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 44px; font-size: 14px; }
 .review-title { font-weight: 600; }

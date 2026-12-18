@@ -161,6 +161,41 @@ try {
     await pdf.destroy()
     return pages
   }
+  const storedBeforeReview = await library()
+  const originalSummary = await page.locator('#basic-summary').inputValue()
+  const privateText = '测试用户，杭州，云杉协作科技，南溪大学，供应链异常看板，138-0013-8000，private@example.org，https://example.org/secret'
+  await page.locator('#basic-summary').fill(privateText)
+  await page.getByText(/草稿已暂存/).waitFor()
+  const reviewDraft = await drafts()
+  await click('预览')
+  const privacy = page.getByRole('checkbox', { name: /隐私点评版/ })
+  await privacy.check()
+  const sensitive = /测试用户|杭州|云杉协作科技|南溪大学|供应链异常看板|138-0013|example\.(org|com)|zhixia/
+  assert.doesNotMatch(await page.locator('.tpl-resume').innerHTML(), sensitive)
+  const reviewPopup = page.waitForEvent('popup')
+  await click('导出点评版 PDF')
+  const reviewSheet = await reviewPopup
+  await reviewSheet.locator('.tpl-name').waitFor()
+  assert.equal(await reviewSheet.title(), '简历点评版')
+  assert.equal(await reviewSheet.locator('a, .tpl-contact-grid, .tpl-photo-slot').count(), 0)
+  const reviewBytes = await reviewSheet.pdf({ preferCSSPageSize: true })
+  await reviewSheet.close()
+  const reviewPdf = await getDocument({ data: new Uint8Array(reviewBytes), verbosity: 0 }).promise
+  assert.equal((await reviewPdf.getMetadata()).info.Title, '简历点评版')
+  let reviewText = ''
+  for (let i = 1; i <= reviewPdf.numPages; i++) {
+    const item = await reviewPdf.getPage(i)
+    reviewText += (await item.getTextContent()).items.map(it => it.str).join('').replace(/\s/g, '')
+    assert.equal((await item.getAnnotations()).length, 0)
+  }
+  await reviewPdf.destroy()
+  assert.doesNotMatch(reviewText, sensitive)
+  assert.match(reviewText, /TypeScript/)
+  assert.deepEqual(await library(), storedBeforeReview)
+  assert.equal(await drafts(), reviewDraft)
+  await click('编辑')
+  assert.equal(await page.locator('#basic-summary').inputValue(), privateText)
+  await page.locator('#basic-summary').fill(originalSummary)
   const pages = await exportPages()
   assert.equal(pages.length, 1)
   assert.match(pages[0].text, /TypeScript/)
