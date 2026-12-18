@@ -26,6 +26,8 @@ Open the [local demo](http://127.0.0.1:5174/demo) after starting the server. If 
 
 ## Where your data goes
 
+If the editor detects changes to the same résumé or draft in another tab, saving pauses. Choose **另存为副本** before closing the tab to keep your edits as a separate copy, even if the original was deleted. Choose **载入最新内容** to discard your edits and load the latest version and draft.
+
 The personal edition stores records in your browser. A different host, port or browser profile has separate storage. Export a backup from **数据管理** before clearing site data or switching devices. Backups contain personal information; model keys are excluded by default.
 
 Optional AI actions send relevant text to the model provider you configure. See the [model setup guide](docs/ai-model-setup.md) (Chinese).

@@ -178,6 +178,11 @@ export const authApi = {
 // ========== 简历 API ==========
 
 export const resumeApi = {
+  readLocal(id: string): Resume | undefined {
+    const raw = getItem<Resume[]>(STORAGE_KEYS.resumes, []).find(item => String(item.id) === id)
+    return raw && mapResume(raw)
+  },
+
   /** 简历列表 */
   async list(): Promise<ApiResponse<Resume[]>> {
     await delay()
@@ -186,9 +191,9 @@ export const resumeApi = {
 
   /** 简历详情 */
   async getById(id: string): Promise<ApiResponse<Resume>> {
-    const raw = getItem<any[]>(STORAGE_KEYS.resumes, []).find(item => String(item.id) === String(id))
+    const raw = this.readLocal(id)
     if (!raw) throw new ApiError(ErrorCodes.NOT_FOUND, '简历不存在', 404)
-    return { code: 0, message: 'success', data: mapResume(raw), timestamp: Date.now() }
+    return { code: 0, message: 'success', data: raw, timestamp: Date.now() }
   },
 
   /** Parse a local document into a reviewable draft before any resume is persisted. */

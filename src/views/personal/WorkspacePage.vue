@@ -158,10 +158,14 @@ watch(selectedResumeId, () => { hiddenTerms.value = '' })
 watch([activeTab, selectedResumeId], () => { privatePreview.value = false })
 const groupedTechnicalSkills = computed(() => groupTechnicalSkills(previewContent.value.skills?.technical || []))
 const savedContentSnapshot = ref('')
+const conflict = ref('')
+let originalBody = ''
+let expectedDraft: string | undefined
 const recoveredDraft = ref(false)
 const draftState = ref<'pending' | 'stored' | 'error'>('pending')
 const draftTime = ref('')
 const draftStatus = computed(() => {
+  if (conflict.value) return '已暂停保存'
   if (!hasUnsavedChanges.value) return '已保存'
   if (draftState.value === 'error') return '暂存失败，请保存'
   if (draftState.value === 'stored') return `草稿已暂存 ${draftTime.value}`
@@ -229,6 +233,21 @@ function workspaceDrafts() {
   return getItem<Record<string, { content: ResumeContent; savedAt: string }>>(STORAGE_KEYS.workspaceDrafts, {})
 }
 
+// Check synchronously too: the storage event can arrive after a keyboard shortcut.
+function canWrite(id = selectedResumeId.value, draft = workspaceDrafts()[id]) {
+  if (readOnly || !id) return false
+  const current = api.resumes.readLocal(id)
+  if (!current) conflict.value = '原简历已被删除'
+  else if (JSON.stringify(current.content) !== originalBody) conflict.value = '其他页面已更新简历'
+  else if (JSON.stringify(draft) !== expectedDraft) conflict.value = '其他页面已更改草稿'
+  else conflict.value = ''
+  return !conflict.value
+}
+
+function checkStorage(event: StorageEvent) {
+  if (event.key === null || event.key === STORAGE_KEYS.resumes || event.key === STORAGE_KEYS.workspaceDrafts) canWrite()
+}
+
 function resetEditHistory(content: any) {
   if (draftTimer) clearTimeout(draftTimer)
   if (historyTimer) clearTimeout(historyTimer)
@@ -239,6 +258,9 @@ function resetEditHistory(content: any) {
 function loadResumeEditor(resume: any) {
   const persisted = mergeContent(cloneContent(resume.content || {}))
   const draft = workspaceDrafts()[resume.id]
+  originalBody = JSON.stringify(resume.content)
+  expectedDraft = JSON.stringify(draft)
+  canWrite(resume.id, draft)
   const draftContent = draft?.content ? mergeContent(draft.content) : null
   draftTime.value = draft?.savedAt ? formatTime(draft.savedAt) : ''
   draftState.value = draft ? 'stored' : 'pending'
@@ -255,6 +277,7 @@ function acceptPersistedResume(resume: any) {
   applyingHistory = true
   editContent.value = content
   savedContentSnapshot.value = JSON.stringify(content)
+  originalBody = JSON.stringify(resume.content)
   clearWorkspaceDraft(resume.id)
   resetEditHistory(content)
   nextTick(() => { applyingHistory = false })
@@ -267,9 +290,11 @@ function formatTime(value: string) {
 function persistWorkspaceDraftFor(resumeId: string, content: ResumeContent) {
   if (!resumeId) return
   const drafts = workspaceDrafts()
+  if (!canWrite(resumeId, drafts[resumeId])) return false
   drafts[resumeId] = { content: cloneContent(content), savedAt: new Date().toISOString() }
   try {
     setItem(STORAGE_KEYS.workspaceDrafts, drafts)
+    expectedDraft = JSON.stringify(drafts[resumeId])
     draftTime.value = formatTime(drafts[resumeId].savedAt)
     draftState.value = 'stored'
     return true
@@ -288,14 +313,16 @@ function persistWorkspaceDraft() {
 function clearWorkspaceDraft(resumeId = selectedResumeId.value) {
   if (!resumeId) return
   const drafts = workspaceDrafts()
-  if (!drafts[resumeId]) return
+  if (!canWrite(resumeId, drafts[resumeId]) || !drafts[resumeId]) return
   delete drafts[resumeId]
   if (Object.keys(drafts).length) setItem(STORAGE_KEYS.workspaceDrafts, drafts)
   else removeItem(STORAGE_KEYS.workspaceDrafts)
+  expectedDraft = undefined
   recoveredDraft.value = false
 }
 
 function discardRecoveredDraft() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   const resume = selectedResume.value
   if (!resume || !window.confirm('放弃当前草稿并恢复到上次保存的内容？')) return
   clearWorkspaceDraft(resume.id)
@@ -373,6 +400,9 @@ watch(selectedResumeId, (newId, oldId) => {
     return
   }
   fieldOptimizationDraft.value = null
+  selectedSuggestion.value = null
+  store.analysis = null
+  if (store.lastSuggestionUndo?.resumeId !== newId) store.lastSuggestionUndo = null
   const resume = store.resumes.find(r => r.id === newId)
   if (resume) {
     loadResumeEditor(resume)
@@ -392,6 +422,7 @@ function saveShortcut(event: KeyboardEvent) {
   event.preventDefault()
   if (!store.loading.submitting && !document.querySelector('[role=dialog], dialog[open]')) void saveResume()
 }
+window.addEventListener('storage', checkStorage)
 window.addEventListener('keydown', saveShortcut)
 window.addEventListener('beforeunload', protectUnsavedChanges)
 onBeforeRouteLeave(() => {
@@ -403,6 +434,7 @@ onBeforeUnmount(() => {
   if (draftTimer) clearTimeout(draftTimer)
   if (historyTimer) clearTimeout(historyTimer)
   persistWorkspaceDraft()
+  window.removeEventListener('storage', checkStorage)
   window.removeEventListener('keydown', saveShortcut)
   window.removeEventListener('beforeunload', protectUnsavedChanges)
 })
@@ -440,6 +472,42 @@ async function copySample() {
       content: cloneContent(editContent.value),
     })
     await router.replace({ name: 'workspace', query: { resumeId: resume.id } })
+  } catch { toast.error('无法创建副本，请检查本地存储空间') }
+  finally { creating.value = false }
+}
+
+function loadLatest() {
+  const latest = api.resumes.readLocal(selectedResumeId.value)
+  if (!latest) return canWrite()
+  if (hasUnsavedChanges.value && !window.confirm('放弃本页修改，载入最新简历和草稿？')) return
+  const index = store.resumes.findIndex(item => item.id === latest.id)
+  store.resumes[index] = latest
+  store.setCurrentResume(latest)
+  fieldOptimizationDraft.value = null
+  selectedSuggestion.value = null
+  store.analysis = null
+  store.lastSuggestionUndo = null
+  loadResumeEditor(latest)
+}
+
+async function keepLocalCopy() {
+  const source = selectedResume.value
+  if (!source || creating.value) return
+  creating.value = true
+  try {
+    const copy = await store.createResume({
+      title: `${source.title} · 副本`, templateId: source.templateId,
+      targetIndustry: source.targetIndustry, targetPosition: source.targetPosition,
+      content: cloneContent(editContent.value),
+    })
+    // The copy now owns this buffer. Never flush it back to the old draft on selection change.
+    savedContentSnapshot.value = JSON.stringify(editContent.value)
+    selectedResumeId.value = copy.id
+    await nextTick()
+    await router.replace({ name: 'workspace', query: { resumeId: copy.id } })
+    const latest = api.resumes.readLocal(source.id)
+    const index = store.resumes.findIndex(row => row.id === source.id)
+    if (index >= 0) store.resumes.splice(index, 1, ...(latest ? [latest] : []))
   } catch { toast.error('无法创建副本，请检查本地存储空间') }
   finally { creating.value = false }
 }
@@ -619,6 +687,7 @@ async function rerunFieldOptimization() {
 }
 
 async function confirmFieldOptimization() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   const draft = fieldOptimizationDraft.value
   if (!draft || !selectedResume.value || fieldApplying.value || fieldOptimizing.value || !draft.after.trim()) return
   if (findEditableAiTarget(draft.target.key)?.getValue().trim() !== draft.before) return toast.error('原文已变更，请重新生成建议')
@@ -673,6 +742,7 @@ async function quickRunAssistantAction(action: 'rewrite' | 'compress' | 'expand'
 
 /** 快捷指令：AI 分析简历 */
 async function quickAnalyze() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   if (!selectedResumeId.value) return
   aiLoading.value = true
   try {
@@ -750,6 +820,7 @@ function removeSuggestionDraftLine(index: number) {
 
 /** Confirm the reviewed suggestion. Store snapshots the original before persistence. */
 async function applySuggestion(suggestionId: string) {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   const suggestion = selectedSuggestion.value
   if (!suggestion || applyingSuggestion.value) return
   if (!suggestionTargetSection.value || !suggestionFieldDraft.value) {
@@ -802,6 +873,7 @@ async function refineSuggestionWithAi() {
 }
 
 async function undoLastSuggestion() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   try {
     const updated = await store.undoLastSuggestion()
     acceptPersistedResume(updated)
@@ -982,6 +1054,7 @@ async function reparseImportDraft(mode: 'local' | 'ai' | 'ocr') {
 }
 
 async function saveResume() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   if (!selectedResumeId.value) return
   try {
     cleanEditorLists()
@@ -1041,6 +1114,7 @@ async function requestPrint() {
 }
 const printing = ref(false)
 async function printResume() {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   if (!selectedResumeId.value || printing.value) return
   if (!editContent.value.basicInfo.name?.trim()) return toast.error('请先填写姓名，再导出简历')
   cleanEditorLists()
@@ -1062,6 +1136,7 @@ async function printResume() {
 }
 
 async function changeTemplate(templateId: string) {
+  if (!canWrite()) return toast.error('请先处理简历冲突')
   if (!selectedResumeId.value || !selectedResume.value) return
   const id = selectedResumeId.value
   const resume = await store.applyTemplate(id, templateId)
@@ -1161,6 +1236,14 @@ const stats = computed(() => [
       </div>
       <button class="sample-copy" :disabled="creating" @click="copySample">复制并编辑</button>
     </div>
+    <div v-if="conflict" role="alert" class="flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+      <div class="min-w-0 flex-1 basis-52">
+        <strong>{{ conflict }}</strong>
+        <p class="text-xs">已暂停保存。本页修改仅保留在当前窗口，关闭前请另存。</p>
+      </div>
+      <button v-if="conflict !== '原简历已被删除'" class="underline underline-offset-4" @click="loadLatest">载入最新内容</button>
+      <button class="btn-personal" :disabled="creating" @click="keepLocalCopy">另存为副本</button>
+    </div>
     <!-- 主体区域 -->
     <div class="flex flex-1 overflow-hidden">
       <!-- 编辑/预览区 -->
@@ -1197,7 +1280,7 @@ const stats = computed(() => [
           <nav class="section-links" aria-label="简历编辑分区">
             <button v-for="(label, index) in editorSections" :key="label" :aria-controls="`editor-section-${index}`" @click="jumpToSection(index)">{{ label }}</button>
           </nav>
-          <div v-if="recoveredDraft" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
+          <div v-if="recoveredDraft && !conflict" class="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div><p class="font-semibold">已恢复上次未保存草稿</p><p class="mt-1 text-amber-700">草稿仍只保存在当前浏览器，点击保存后会写入正式简历。</p></div><button class="shrink-0 underline hover:text-amber-950" @click="discardRecoveredDraft">放弃草稿</button></div>
           <details class="mb-5 rounded-lg border border-gray-200 bg-white p-4"><summary class="cursor-pointer text-sm font-medium">调整简历区块顺序</summary>
             <div class="flex items-center justify-between gap-3"><div><h3 class="text-sm font-semibold text-gray-800">简历区块顺序</h3><p class="mt-1 text-xs text-gray-500">调整后会同步预览和 PDF 导出；点击保存后长期保留。</p></div><button class="inline-flex shrink-0 items-center gap-1 rounded-md border border-personal-200 bg-white px-2 py-1.5 text-xs text-personal-700 hover:bg-personal-50" @click="restoreDefaultSectionOrder"><RotateCcw class="h-3.5 w-3.5" /> 恢复默认</button></div>
             <ol class="mt-3 space-y-1.5" aria-label="简历区块顺序">
