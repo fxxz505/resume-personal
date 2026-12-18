@@ -448,6 +448,7 @@ const timelineApps = computed(() => [...filteredApps.value].sort((a, b) => new D
             <p v-else class="rounded-md bg-gray-50 p-3 text-xs text-gray-400">尚未填写职位描述</p>
           </section>
 
+          <router-link v-if="selectedApp.interviewDate || ['applied', 'viewed', 'interviewing'].includes(selectedApp.currentStatus)" class="mt-3 inline-flex rounded-md border px-3 py-2 text-sm text-personal-700" :to="{ name: 'interview', query: { applicationId: selectedApp.id } }">{{ selectedApp.interviewDate ? '编辑面试安排' : '安排面试' }}</router-link>
           <div v-if="selectedApp.interviewDate" class="mt-3 flex items-center gap-2 rounded bg-amber-50 p-2 text-xs text-amber-700">
             <Calendar class="h-3 w-3" /> 面试：{{ new Date(selectedApp.interviewDate).toLocaleString('zh-CN') }}
           </div>

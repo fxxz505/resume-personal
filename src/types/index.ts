@@ -136,6 +136,11 @@ export interface Application {
   contactName?: string
   contactInfo?: string
   interviewDate?: string
+  interviewDetails?: {
+    format: 'onsite' | 'video' | 'phone'
+    location: string
+    notes: string
+  }
   notes?: string
   statusHistory: StatusHistoryItem[]
 }

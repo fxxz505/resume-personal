@@ -386,6 +386,13 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  async function scheduleInterview(app: Application, date: string, details: NonNullable<Application['interviewDetails']>) {
+    const { data } = await api.tracking.schedule(app, date, details)
+    const index = applications.value.findIndex(item => item.id === data.id)
+    if (index !== -1) applications.value[index] = data
+    return data
+  }
+
   async function editApplication(id: string, fields: Pick<Application, 'company' | 'position' | 'channel' | 'jobUrl' | 'jobDescription' | 'location' | 'salaryRange'>) {
     loading.value.submitting = true
     try {
@@ -1236,7 +1243,7 @@ export const useAppStore = defineStore('app', () => {
     startAnalysis, applySuggestion, undoLastSuggestion, restoreLastSuggestionUndo, ignoreSuggestion, applyAllSuggestions,
     rewriteSection, expandSection, compressSection, expandQuickProject,
     // tracking actions
-    fetchApplications, addApplication, editApplication, updateApplicationStatus, deleteApplication,
+    fetchApplications, addApplication, scheduleInterview, editApplication, updateApplicationStatus, deleteApplication,
     fetchReminders, fetchDueReminders, addReminder, updateReminder,
     fetchDashboard, analyzeAnalytics,
     // jobs actions
